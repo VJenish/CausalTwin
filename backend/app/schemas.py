@@ -170,6 +170,32 @@ class CorrelationVsCausalItem(BaseModel):
     diagnosis: str
 
 
+class ValidationDiagnostics(BaseModel):
+    """Chronological walk-forward holdout validation (train/test split)."""
+
+    split_strategy: str = "Chronological 75% Train / 25% Holdout"
+    train_rows: int
+    test_rows: int
+    scm_holdout_r2: float
+    scm_holdout_rmse: float
+    scm_brier_score: float
+    rf_holdout_r2: float
+    rf_holdout_rmse: float
+    holdout_target_std: float
+
+
+class PlaceboRefutationResult(BaseModel):
+    """DoWhy-style causal integrity checks using synthetic noise and lever permutation."""
+
+    passed: bool
+    placebo_noise_partial_r: float
+    placebo_noise_ate_pts: float
+    placebo_edge_rejected: bool
+    permuted_lever_name: str
+    permuted_lever_ate_pts: float
+    summary: str
+
+
 class BaselineComparisonResponse(BaseModel):
     """Proof separating correlation-based ML from intervention-based causality."""
 
@@ -177,6 +203,8 @@ class BaselineComparisonResponse(BaseModel):
     rf_r2_score: float
     items: List[CorrelationVsCausalItem]
     headline_insight: str
+    validation: Optional[ValidationDiagnostics] = None
+    placebo_refutation: Optional[PlaceboRefutationResult] = None
 
 
 class LeverAction(BaseModel):

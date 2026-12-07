@@ -142,6 +142,21 @@ def build_rca_markdown(
         for w in graph.confounder_warnings:
             lines.append(f"- **[{w.severity.upper()}]** {w.message}")
 
+    if comparison.validation or comparison.placebo_refutation:
+        lines.extend(["", "---", "", "## 3B. Walk-Forward Validation & Placebo Refutation"])
+        if comparison.validation:
+            v = comparison.validation
+            lines.extend(
+                [
+                    f"- **Split:** {v.split_strategy} (`{v.train_rows}` train / `{v.test_rows}` test)",
+                    f"- **CausalTwin SCM Holdout:** $R^2$ = `{v.scm_holdout_r2:.3f}`, RMSE = `{v.scm_holdout_rmse:.4f}`, Brier = `{v.scm_brier_score:.4f}`",
+                    f"- **Random Forest Holdout:** $R^2$ = `{v.rf_holdout_r2:.3f}`, RMSE = `{v.rf_holdout_rmse:.4f}`",
+                ]
+            )
+        if comparison.placebo_refutation:
+            p = comparison.placebo_refutation
+            lines.append(f"- **Placebo Refutation:** {p.summary}")
+
     if verification.total_verifications > 0:
         lines.extend(
             [

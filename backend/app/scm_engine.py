@@ -1,15 +1,12 @@
-"""Nonlinear Structural Causal Model (SCM) & do()-calculus counterfactual engine."""
+"""Fast vectorized nonlinear Structural Causal Model (SCM) & do()-calculus engine."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence
 import networkx as nx
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import Ridge
-from sklearn.metrics import r2_score
-from sklearn.preprocessing import StandardScaler
 
 from .schemas import NodeImpact, SimulationResponse, VariableSpec
 
@@ -21,7 +18,6 @@ def _build_scm_features(X: np.ndarray) -> np.ndarray:
     feats = [X, X ** 2]
     for knot in (-0.5, 0.25, 1.0):
         feats.append(np.maximum(0.0, X - knot))
-    # Pairwise multiplicative interactions when parent count is modest
     p = X.shape[1]
     if 2 <= p <= 6:
         for i in range(p):
@@ -32,19 +28,21 @@ def _build_scm_features(X: np.ndarray) -> np.ndarray:
 
 @dataclass
 class StructuralEquation:
-    """Learned structural equation X_i = f_i(Parents(X_i)) + eps_i."""
+    """Learned closed-form structural equation X_i = f_i(Parents(X_i)) + eps_i."""
 
     node: str
     parents: List[str]
-    scaler: Optional[StandardScaler]
-    model: Optional[Ridge]
+    x_mean: Optional[np.ndarray]
+    x_scale: Optional[np.ndarray]
+    coef: Optional[np.ndarray]
+    intercept: float
     is_probability: bool
     constant_mean: float
     r2: float
 
 
 class SCMEngine:
-    """Fits nonlinear structural equations over a DAG and runs bootstrap do()-interventions."""
+    """Fits vectorized nonlinear structural equations and runs bootstrap do()-interventions."""
 
     def __init__(self, n_bootstrap: int = 25, seed: int = 101) -> None:
         self.n_bootstrap = n_bootstrap
@@ -69,6 +67,76 @@ class SCMEngine:
     def _from_logit(z: np.ndarray) -> np.ndarray:
         return 1.0 / (1.0 + np.exp(-np.clip(z, -18.0, 18.0)))
 
+    def _fit_single_scm_arrays(
+        self,
+        arrays: Dict[str, np.ndarray],
+        dag: nx.DiGraph,
+        topo_order: List[str],
+        specs_by_id: Dict[str, VariableSpec],
+        compute_r2: bool = True,
+    ) -> Dict[str, StructuralEquation]:
+        eqs: Dict[str, StructuralEquation] = {}
+        for node in topo_order:
+            spec = specs_by_id[node]
+            is_prob = self._is_prob_node(spec)
+            y_raw = arrays[node]
+            y_std_val = float(np.std(y_raw))
+            parents = [p for p in dag.predecessors(node) if p in arrays and np.std(arrays[p]) > 1e-8]
+
+            if not parents or y_std_val < 1e-8:
+                eqs[node] = StructuralEquation(
+                    node=node,
+                    parents=[],
+                    x_mean=None,
+                    x_scale=None,
+                    coef=None,
+                    intercept=0.0,
+                    is_probability=is_prob,
+                    constant_mean=float(np.mean(y_raw)),
+                    r2=0.0,
+                )
+                continue
+
+            y_fit = self._to_logit(y_raw) if is_prob else y_raw
+            X_raw = np.column_stack([arrays[p] for p in parents])
+            x_mean = np.mean(X_raw, axis=0)
+            x_scale = np.std(X_raw, axis=0)
+            x_scale = np.where(x_scale < 1e-8, 1.0, x_scale)
+            X_std = (X_raw - x_mean) / x_scale
+
+            Phi = _build_scm_features(X_std)
+            phi_mean = np.mean(Phi, axis=0)
+            y_mean = float(np.mean(y_fit))
+            Phi_c = Phi - phi_mean
+            y_c = y_fit - y_mean
+
+            k = Phi_c.shape[1]
+            gram = Phi_c.T @ Phi_c
+            gram.flat[:: k + 1] += 5.0
+            coef = np.linalg.solve(gram, Phi_c.T @ y_c)
+            intercept = y_mean - float(phi_mean @ coef)
+
+            score = 0.0
+            if compute_r2:
+                y_hat_fit = Phi @ coef + intercept
+                y_hat = self._from_logit(y_hat_fit) if is_prob else y_hat_fit
+                ss_res = float(np.sum((y_raw - y_hat) ** 2))
+                ss_tot = float(np.sum((y_raw - np.mean(y_raw)) ** 2))
+                score = 1.0 - ss_res / ss_tot if ss_tot > 1e-12 else 0.0
+
+            eqs[node] = StructuralEquation(
+                node=node,
+                parents=parents,
+                x_mean=x_mean,
+                x_scale=x_scale,
+                coef=coef,
+                intercept=intercept,
+                is_probability=is_prob,
+                constant_mean=float(np.mean(y_raw)),
+                r2=round(max(-1.0, min(1.0, score)), 3),
+            )
+        return eqs
+
     def _fit_single_scm(
         self,
         df: pd.DataFrame,
@@ -76,46 +144,8 @@ class SCMEngine:
         topo_order: List[str],
         specs_by_id: Dict[str, VariableSpec],
     ) -> Dict[str, StructuralEquation]:
-        eqs: Dict[str, StructuralEquation] = {}
-        for node in topo_order:
-            spec = specs_by_id[node]
-            is_prob = self._is_prob_node(spec)
-            y_raw = df[node].astype(float).values
-            y_fit = self._to_logit(y_raw) if is_prob else y_raw
-            parents = [p for p in dag.predecessors(node) if p in df.columns and df[p].std() > 1e-8]
-
-            if not parents or np.std(y_raw) < 1e-8:
-                eqs[node] = StructuralEquation(
-                    node=node,
-                    parents=[],
-                    scaler=None,
-                    model=None,
-                    is_probability=is_prob,
-                    constant_mean=float(np.mean(y_raw)),
-                    r2=0.0,
-                )
-                continue
-
-            X_raw = df[parents].astype(float).values
-            scaler = StandardScaler()
-            X_std = scaler.fit_transform(X_raw)
-            Phi = _build_scm_features(X_std)
-            model = Ridge(alpha=5.0, fit_intercept=True)
-            model.fit(Phi, y_fit)
-            y_hat_fit = model.predict(Phi)
-            y_hat = self._from_logit(y_hat_fit) if is_prob else y_hat_fit
-            score = float(r2_score(y_raw, y_hat)) if np.std(y_raw) > 1e-8 else 0.0
-
-            eqs[node] = StructuralEquation(
-                node=node,
-                parents=parents,
-                scaler=scaler,
-                model=model,
-                is_probability=is_prob,
-                constant_mean=float(np.mean(y_raw)),
-                r2=round(max(-1.0, min(1.0, score)), 3),
-            )
-        return eqs
+        arrays = {n: df[n].astype(float).to_numpy() for n in topo_order if n in df.columns}
+        return self._fit_single_scm_arrays(arrays, dag, topo_order, specs_by_id, compute_r2=True)
 
     def fit(
         self,
@@ -124,32 +154,43 @@ class SCMEngine:
         specs: Sequence[VariableSpec],
         n_bootstrap_override: Optional[int] = None,
     ) -> None:
-        """Fit primary SCM and bootstrap ensemble for uncertainty intervals."""
+        """Fit primary SCM and vectorized bootstrap ensemble for uncertainty intervals."""
         self.df = df.reset_index(drop=True)
         self.dag = dag
         self.specs_by_id = {s.id: s for s in specs}
-        self.topo_order = [n for n in nx.topological_sort(dag) if n in df.columns]
+        self.topo_order = [n for n in nx.topological_sort(dag) if n in self.df.columns]
 
-        self.main_equations = self._fit_single_scm(self.df, dag, self.topo_order, self.specs_by_id)
+        base_arrays = {n: self.df[n].astype(float).to_numpy() for n in self.topo_order}
+        self.main_equations = self._fit_single_scm_arrays(
+            base_arrays, dag, self.topo_order, self.specs_by_id, compute_r2=True
+        )
         self.bootstrap_equations = []
 
         n = len(self.df)
         n_boot = n_bootstrap_override if n_bootstrap_override is not None else self.n_bootstrap
         for _ in range(n_boot):
             idx = self.rng.integers(0, n, size=n)
-            boot_df = self.df.iloc[idx].reset_index(drop=True)
+            boot_arrays = {k: v[idx] for k, v in base_arrays.items()}
             self.bootstrap_equations.append(
-                self._fit_single_scm(boot_df, dag, self.topo_order, self.specs_by_id)
+                self._fit_single_scm_arrays(
+                    boot_arrays, dag, self.topo_order, self.specs_by_id, compute_r2=False
+                )
             )
 
     @staticmethod
-    def _predict_node(eq: StructuralEquation, parent_vals: Dict[str, float]) -> float:
-        if eq.model is None or eq.scaler is None or not eq.parents:
+    def _predict_fit_space(eq: StructuralEquation, parent_vals: Dict[str, float]) -> float:
+        if eq.coef is None or eq.x_mean is None or eq.x_scale is None or not eq.parents:
             return eq.constant_mean
         x_row = np.array([[parent_vals[p] for p in eq.parents]], dtype=float)
-        x_std = eq.scaler.transform(x_row)
+        x_std = np.clip((x_row - eq.x_mean) / eq.x_scale, -3.5, 3.5)
         phi = _build_scm_features(x_std)
-        pred_fit = float(eq.model.predict(phi)[0])
+        return float(phi[0] @ eq.coef + eq.intercept)
+
+    @staticmethod
+    def _predict_node(eq: StructuralEquation, parent_vals: Dict[str, float]) -> float:
+        if eq.coef is None or not eq.parents:
+            return eq.constant_mean
+        pred_fit = SCMEngine._predict_fit_space(eq, parent_vals)
         return float(SCMEngine._from_logit(np.array([pred_fit]))[0]) if eq.is_probability else pred_fit
 
     def _counterfactual_single(
@@ -164,31 +205,26 @@ class SCMEngine:
         for node in self.topo_order:
             spec = self.specs_by_id[node]
             if node in interventions:
-                # Action: Graph mutilation — clamp node value regardless of parents
                 cf_state[node] = float(
                     np.clip(interventions[node], spec.min_bound, spec.max_bound)
                 )
                 continue
 
             eq = eqs[node]
-            if eq.model is None or not eq.parents:
+            if eq.coef is None or not eq.parents:
                 cf_state[node] = float(factual_state[node])
                 continue
 
-            # Abduction + Prediction in latent/logit space for bounded probabilities
             if eq.is_probability:
                 obs_logit = float(self._to_logit(np.array([factual_state[node]]))[0])
-                x_obs = np.array([[factual_state[p] for p in eq.parents]], dtype=float)
-                pred_obs_logit = float(eq.model.predict(_build_scm_features(eq.scaler.transform(x_obs)))[0])
+                pred_obs_logit = self._predict_fit_space(eq, factual_state)
                 eps = obs_logit - pred_obs_logit
-
-                x_cf = np.array([[cf_state[p] for p in eq.parents]], dtype=float)
-                pred_cf_logit = float(eq.model.predict(_build_scm_features(eq.scaler.transform(x_cf)))[0])
+                pred_cf_logit = self._predict_fit_space(eq, cf_state)
                 val = float(self._from_logit(np.array([pred_cf_logit + eps]))[0])
             else:
-                pred_obs = self._predict_node(eq, factual_state)
+                pred_obs = self._predict_fit_space(eq, factual_state)
                 eps = float(factual_state[node]) - pred_obs
-                pred_cf = self._predict_node(eq, cf_state)
+                pred_cf = self._predict_fit_space(eq, cf_state)
                 val = pred_cf + eps
 
             cf_state[node] = float(np.clip(val, spec.min_bound, spec.max_bound))
@@ -270,7 +306,6 @@ class SCMEngine:
         t_lo = float(np.percentile(t_samples, 5))
         t_hi = float(np.percentile(t_samples, 95))
 
-        # Trace active directed causal pathways from intervened nodes to target
         activated_paths: List[List[str]] = []
         for src in interventions:
             if src in self.dag and target_node in self.dag:
@@ -329,7 +364,6 @@ class SCMEngine:
         if not recent:
             return 0.0
 
-        # Evaluate beneficial 15% shift (or flip flag 1 -> 0 for binary events)
         is_binary = spec.min_bound == 0.0 and spec.max_bound == 1.0 and spec.role == "event"
 
         deltas: List[float] = []
@@ -343,7 +377,6 @@ class SCMEngine:
             elif preferred_direction == "decrease":
                 new_val = max(spec.min_bound, base_val * 0.85)
             else:
-                # Pick whichever 15% direction lowers target more
                 up = min(spec.max_bound, base_val * 1.15)
                 dn = max(spec.min_bound, base_val * 0.85)
                 cf_up = self._counterfactual_single(self.main_equations, factual, {node: up})[target_node]

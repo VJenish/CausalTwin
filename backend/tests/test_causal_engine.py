@@ -285,3 +285,38 @@ def test_time_lag_early_warning_signals() -> None:
     assert "retry_storm_rate" not in ew_vars
     assert "cpu_utilization" not in ew_vars
     assert all(item["path_hops"] >= 1 for item in ew)
+
+
+def test_walk_forward_validation_and_placebo_refutation() -> None:
+    """Chronological 75/25 holdout and DoWhy-style placebo refutation run cleanly."""
+    client = TestClient(app)
+    client.post("/api/reset-cloud")
+    client.post("/api/scenario", json={"action": "bad_deploy", "steps": 45})
+
+    r_comp = client.get("/api/baseline-comparison")
+    assert r_comp.status_code == 200
+    body = r_comp.json()
+
+    val = body["validation"]
+    assert val is not None
+    assert val["train_rows"] > val["test_rows"] >= 8
+    assert val["scm_holdout_rmse"] < 0.30
+    assert val["scm_brier_score"] < 0.12
+
+    ref = body["placebo_refutation"]
+    assert ref is not None
+    assert ref["passed"] is True
+    assert ref["placebo_edge_rejected"] is True
+    assert ref["placebo_noise_ate_pts"] < 2.5
+    assert ref["permuted_lever_ate_pts"] < 3.5
+
+
+def test_quantitative_benchmark_thresholds() -> None:
+    """Vectorized SCM and causal discovery meet speed, Edge F1, and oracle MAE bounds."""
+    from benchmark import run_benchmark
+
+    metrics = run_benchmark(seed=42, n_queries=24)
+    assert metrics["scm_fit_ms"] < 250.0
+    assert metrics["spurious_trap_rejected"] is True
+    assert metrics["edge_f1"] >= 0.55
+    assert metrics["cf_mae"] <= 0.14

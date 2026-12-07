@@ -104,6 +104,80 @@ export const CorrelationVsCausal: React.FC<Props> = ({
         </div>
       ) : (
         <div style={{ overflowX: "auto" }}>
+          {comparison.validation && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                gap: 10,
+                marginBottom: 14,
+              }}
+            >
+              <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--bg-canvas)", border: "1px solid var(--border)" }}>
+                <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
+                  {comparison.validation.split_strategy}
+                </div>
+                <div className="mono" style={{ fontSize: "0.95rem", fontWeight: 700, marginTop: 3 }}>
+                  {comparison.validation.train_rows} train / {comparison.validation.test_rows} test
+                </div>
+                <div style={{ fontSize: "0.71rem", color: "var(--text-secondary)" }}>
+                  Chronological leak-free split
+                </div>
+              </div>
+
+              <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--bg-canvas)", border: "1px solid var(--border)" }}>
+                <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
+                  SCM Out-of-Sample Fit
+                </div>
+                <div className="mono" style={{ fontSize: "0.95rem", fontWeight: 700, marginTop: 3, color: "var(--accent)" }}>
+                  R² {comparison.validation.scm_holdout_r2.toFixed(2)} · RMSE {comparison.validation.scm_holdout_rmse.toFixed(3)}
+                </div>
+                <div className="mono" style={{ fontSize: "0.71rem", color: "var(--text-secondary)" }}>
+                  Brier score: {comparison.validation.scm_brier_score.toFixed(4)}
+                </div>
+              </div>
+
+              <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--bg-canvas)", border: "1px solid var(--border)" }}>
+                <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
+                  Random Forest Holdout
+                </div>
+                <div className="mono" style={{ fontSize: "0.95rem", fontWeight: 700, marginTop: 3 }}>
+                  R² {comparison.validation.rf_holdout_r2.toFixed(2)} · RMSE {comparison.validation.rf_holdout_rmse.toFixed(3)}
+                </div>
+                <div style={{ fontSize: "0.71rem", color: "var(--text-secondary)" }}>
+                  Predictive correlation baseline
+                </div>
+              </div>
+
+              {comparison.placebo_refutation && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: comparison.placebo_refutation.passed ? "var(--success-soft)" : "var(--warn-soft)",
+                    border: comparison.placebo_refutation.passed ? "1px solid #a7f3d0" : "1px solid #fde68a",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: "0.71rem", fontWeight: 600, color: "var(--text)" }}>
+                      Placebo Causal Refutation
+                    </span>
+                    <span className={`pill ${comparison.placebo_refutation.passed ? "pill-green" : "pill-warn"}`}>
+                      {comparison.placebo_refutation.passed ? "PASSED" : "CHECK"}
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: "0.76rem", fontWeight: 600, marginTop: 4 }}>
+                    Noise ATE: {comparison.placebo_refutation.placebo_noise_ate_pts.toFixed(1)} pts · Permuted:{" "}
+                    {comparison.placebo_refutation.permuted_lever_ate_pts.toFixed(1)} pts
+                  </div>
+                  <div style={{ fontSize: "0.7rem", color: "var(--text-secondary)", marginTop: 2 }}>
+                    Noise rejected: {comparison.placebo_refutation.placebo_edge_rejected ? "Yes" : "No"}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <table className="clean-table">
             <thead>
               <tr>

@@ -133,11 +133,35 @@ export interface CorrelationVsCausalItem {
   diagnosis: string;
 }
 
+export interface ValidationDiagnostics {
+  split_strategy: string;
+  train_rows: number;
+  test_rows: number;
+  scm_holdout_r2: number;
+  scm_holdout_rmse: number;
+  scm_brier_score: number;
+  rf_holdout_r2: number;
+  rf_holdout_rmse: number;
+  holdout_target_std: number;
+}
+
+export interface PlaceboRefutationResult {
+  passed: boolean;
+  placebo_noise_partial_r: number;
+  placebo_noise_ate_pts: number;
+  placebo_edge_rejected: boolean;
+  permuted_lever_name: string;
+  permuted_lever_ate_pts: number;
+  summary: string;
+}
+
 export interface BaselineComparisonResponse {
   target_node: string;
   rf_r2_score: number;
   items: CorrelationVsCausalItem[];
   headline_insight: string;
+  validation?: ValidationDiagnostics | null;
+  placebo_refutation?: PlaceboRefutationResult | null;
 }
 
 export interface LeverAction {
