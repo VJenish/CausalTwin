@@ -4,31 +4,40 @@
 
 ### AI That Discovers *Why* a System Is Failing — and the Smallest Fix That Actually Works
 
+[![Hackathon](https://img.shields.io/badge/SNH'26-SNH--AI--01-0F172A?style=for-the-badge)](./CausalTwin_SNH26_Presentation.pptx)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](./backend/requirements.txt)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=for-the-badge&logo=fastapi&logoColor=white)](./backend/app/main.py)
 [![React](https://img.shields.io/badge/React-18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](./frontend/package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./frontend/tsconfig.json)
-[![Tests](https://img.shields.io/badge/Pytest-4%2F4%20Passing-059669?style=for-the-badge)](#verification--tests)
+[![Pytest](https://img.shields.io/badge/Pytest-11%2F11%20Passing-059669?style=for-the-badge)](#benchmark--validation)
+[![Deploy](https://img.shields.io/badge/Render-Docker%20Ready-46E3B7?style=for-the-badge&logo=render&logoColor=0F172A)](./render.yaml)
 
-[Overview](#the-problem-why-predictive-ai-gets-fooled) •
+> **Live Demo:** *Add your Render URL here right after deploying (e.g. `https://causaltwin.onrender.com`)*
+
+[The Problem](#the-problem-correlation--intervention) •
 [Architecture](#architecture) •
-[60-Second Demo](#60-second-interactive-demo) •
-[Quick Start](#quick-start) •
-[Custom CSV](#custom-csv-analysis) •
+[Causal Map Example](#how-causaltwin-separates-causes-from-false-alarms) •
+[Interactive Demo Checklist](#interactive-demo-checklist) •
+[Benchmark & Validation](#benchmark--validation) •
+[Quick Start & Deploy](#quick-start--deployment) •
 [API Reference](#api-reference)
 
 </div>
 
 ---
 
-## The Problem: Why Predictive AI Gets Fooled
+> [!IMPORTANT]
+> **Smoke alarms correlate strongly with house fires — turning off the alarm does not put out the fire.**
+> CausalTwin goes beyond failure prediction (`P(Failure | X)`) to **intervention causality** (`P(Failure | do(X = x))`), isolating the smallest actionable change that prevents outages with confidence bounds and closed-loop verification.
 
-Conventional ML models are great at predicting **when** a system will fail (*"82% failure probability"*), but routinely blame **correlated symptoms** rather than the true root cause:
+---
 
-| Approach | What It Sees During an Outage | Action Suggested | Actual Outcome |
+## The Problem: Correlation $\ne$ Intervention
+
+| Approach | Signal Detected During Outage | Action Suggested | Real-World Result |
 | :--- | :--- | :--- | :--- |
-| **Naive ML (Random Forest / Correlation)** | `Repeat Retries` & `Server CPU` spike alongside crashes ($r > 0.85$) | Throttle retries / scale CPU | **Fails** — those are downstream side-effects, not the cause |
-| **CausalTwin (`do()`-Calculus + SCM)** | `Bad App Update v2.4` → `Cache Drops` → `DB Overloaded` → `Crash Risk` | Roll back update or increase `DB Capacity` | **Cures outage** — cuts crash risk from ~80%+ to < 5% |
+| **Conventional ML (Random Forest / Correlation)** | `Repeat Retries` & `Server CPU` spike alongside crashes ($r > 0.80$) | Throttle retries / scale frontend CPU | **Ineffective (`0 pts` drop)** — symptoms react to slowdowns, they don't cause them |
+| **CausalTwin (`do()`-Calculus + Vectorized SCM)** | `App Update v2.4` → `Cache Drops` → `DB Overloaded` → `Crash Risk` | Roll back update or expand `DB Capacity` | **Cures outage** — validated with `90%` bootstrap CIs & closed-loop recovery |
 
 ---
 
@@ -36,93 +45,155 @@ Conventional ML models are great at predicting **when** a system will fail (*"82
 
 ```mermaid
 flowchart LR
-    A["Time-Series Telemetry + Discrete Events / CSV"] --> B["Heterogeneous Aligner (ingestion.py)"]
+    A["Continuous Metrics + Discrete Events / CSV"] --> B["Heterogeneous Aligner (ingestion.py)"]
     B --> C["Dynamic Causal Discovery (causal_discovery.py)"]
-    C -->|"Discovered DAG + Drift + Confounder Flags"| D["Nonlinear Hinge-Spline SCM (scm_engine.py)"]
-    C -->|"Comparison"| E["Naive RF + Pearson Baseline (baseline_ml.py)"]
-    D -->|"do()-Intervention Simulation + 90% CIs"| F["Minimal-Intervention Optimizer (optimizer.py)"]
-    E -->|"Spurious Trap Detection"| G["FastAPI Service (main.py)"]
-    F -->|"Smallest Fix + Causal Trace"| G
-    G <-->|"REST API + Built UI"| H["Minimalist React Observability UI"]
+    C -->|"DAG + Drift + Early-Warning Leads"| D["Vectorized Hinge-Spline SCM (scm_engine.py)"]
+    C -->|"Comparison & Audit"| E["RF Baseline + Holdout + Placebo Refuter (baseline_ml.py)"]
+    D -->|"do()-Simulations + 90% CIs"| F["Single & 2-Knob Pareto Optimizer (optimizer.py)"]
+    E -->|"Spurious Trap Flags"| G["FastAPI Service + RCA Exporter (main.py)"]
+    F -->|"Smallest Safe Fix"| G
+    G <-->|"Single-Container Static UI + REST"| H["Minimalist React Observability UI"]
 ```
 
-<details>
-<summary><b>Click to explore: How the Causal AI Engine works under the hood</b></summary>
+## How CausalTwin Separates Causes From False Alarms
 
-1. **Heterogeneous Ingestion ([ingestion.py](./backend/app/ingestion.py)):** Aligns continuous metrics with asynchronous discrete operational events (software deploys, cache flushes, campaigns) and auto-parses custom CSV uploads (`>= 25` rows, `>= 3` columns).
-2. **Dynamic Causal Discovery ([causal_discovery.py](./backend/app/causal_discovery.py)):** Uses causal-ordered nonlinear partial-correlation pruning (PC-style), DirectLiNGAM residual-independence + lag orientation, bootstrap edge stability scores, sliding-window drift detection, and residual confounder diagnostics.
-3. **Nonlinear Structural Causal Model ([scm_engine.py](./backend/app/scm_engine.py)):** Fits hinge-spline + quadratic structural equations (and logit-space modeling for bounded failure probabilities) to run Pearl's *Abduction–Action–Prediction* `do()`-interventions with 90% bootstrap confidence intervals.
-4. **Correlation vs. Causality Comparator ([baseline_ml.py](./backend/app/baseline_ml.py)):** Runs `RandomForestRegressor` + Pearson correlation alongside `do()` Average Treatment Effects (`estimate_ate_10pct`) to automatically flag spurious symptom traps.
-5. **Minimal-Fix Optimizer ([optimizer.py](./backend/app/optimizer.py)):** Searches only controllable levers for the lowest-cost change that lowers failure risk below the SLA threshold (`<= 15%`), paired with an ineffective symptom counter-example and active causal trace.
+```mermaid
+flowchart LR
+    U["Website Visitors (External Confounder)"] --> DB["Database Workload"]
+    U --> CPU["Server CPU Usage (Side-Effect Trap)"]
+    V["App Update v2.4 (Actionable Event)"] --> CACHE["Fast-Memory Hits"]
+    CAP["Database Capacity (Actionable Lever)"] --> DB
+    CACHE --> DB
+    DB --> LAT["Page Load Delay"]
+    LAT --> FAIL["Crash Risk (Target)"]
+    LAT --> CPU
+    LAT --> RET["Repeat Retries (Side-Effect Trap)"]
+```
+
+---
+
+## Interactive Demo Checklist
+
+Check off each step as you explore the live dashboard:
+
+- [ ] **1. Healthy Baseline:** Inspect **User Crash Risk**, **Wait Time**, **Database Workload**, and the plain-English **Cause & Effect Map**.
+- [ ] **2. Fault Injection + Live Drift:** Click **`Simulate Bad Update`** (or **`Traffic Spike`**) to watch red dashed **`New Causal Drift`** links and **`Early-Warning Lead`** pills activate.
+- [ ] **3. Live Auto-Streaming:** Toggle **`Live Stream`** in the header to step telemetry every `2.5s` and watch the DAG update continuously.
+- [ ] **4. Why Normal AI Gets Fooled:** Open the tab to compare *Normal AI Alarm Level* (`False Alarm` on retries/CPU) against *Real Fix Power* (`Real Lever`).
+- [ ] **5. What-If `do()` Simulator:** Drag a side-effect slider (`Repeat Retries` / `Server CPU`) — risk barely moves. Drag a real control (`Database Capacity` / `App Update v2.4`) — risk drops with `90%` bootstrap confidence intervals.
+- [ ] **6. Cost vs. Risk Options:** Compare **Single Fixes** vs. **Combined 2-Knob Fixes** on the Pareto trade-off chart and deploy any option with 1 click.
+- [ ] **7. Closed-Loop Verification:** After clicking **`Apply Recommended Fix`**, inspect **Predicted vs. Actual Outcome**, **Prediction Error**, and **Session MAE**.
+- [ ] **8. Technical Diagnostics & Placebo Audit:** Check the **Chronological 75/25 Holdout (`SCM R²`, `RMSE`, `Brier`)** and **`Placebo Causal Refutation: PASSED`**.
+- [ ] **9. Multi-Domain Switcher & CSV Upload:** Switch between **`Cloud App` · `Factory Line` · `E-Commerce`**, or upload [`fintech_payment_cluster_test.csv`](./fintech_payment_cluster_test.csv).
+- [ ] **10. Export Post-Mortem:** Click **`Export RCA`** to download a full **Markdown (`.md`)** or **JSON (`.json`)** root-cause report.
+
+---
+
+## Deep-Dive Technical Explorer
+
+<details>
+<summary><b>1. How the Causal Math Pipeline Works (5 Stages)</b></summary>
+
+1. **Heterogeneous Ingestion ([`ingestion.py`](./backend/app/ingestion.py)):** Aligns continuous metrics with asynchronous discrete events (deploys, flushes, maintenance alerts) and auto-classifies columns (`target`, `event`, `lever`, `mediator`, `exogenous`, `symptom_trap`) on custom CSV uploads.
+2. **Dynamic Causal Discovery ([`causal_discovery.py`](./backend/app/causal_discovery.py)):** Performs causal-ordered nonlinear partial-correlation pruning (quadratic + hinge basis), DirectLiNGAM residual-independence & lag orientation, `16x` bootstrap edge confidence, sliding-window drift detection, `ConfounderWarning` residual checks, and lagged early-warning lead scoring (`compute_early_warnings`).
+3. **Vectorized Nonlinear SCM ([`scm_engine.py`](./backend/app/scm_engine.py)):** Fits closed-form NumPy Ridge regressions over hinge-spline features (`[-3.5, 3.5]` clamped out-of-distribution safety) with logit-space probability modeling and Pearl's *Abduction–Action–Prediction* `do()`-interventions (`43.77 ms` primary + `25x` bootstrap fit).
+4. **Validation & Placebo Refutation ([`baseline_ml.py`](./backend/app/baseline_ml.py)):** Evaluates chronological 75% train / 25% holdout accuracy for both SCM and Random Forest, and runs DoWhy-style refutation checks (synthetic random-noise placebo + permuted top causal lever).
+5. **Single & Joint Minimal-Cost Optimizer ([`optimizer.py`](./backend/app/optimizer.py)):** Searches individual controls and 2-lever combinations to minimize operational cost while keeping `P(Failure | do(x)) <= 15%`.
+
+</details>
+
+<details>
+<summary><b>2. Built-In Industry Presets & Included Sample CSVs</b></summary>
+
+| Mode / Dataset | Key Variables | Correlation Trap | Root Cause Fix |
+| :--- | :--- | :--- | :--- |
+| **Cloud App** *(built-in)* | Traffic, Deploy v2.4, DB Pool, Cache TTL, Latency | `Repeat Retries`, `Server CPU Usage` | Roll back `App Update v2.4` / expand `DB Capacity` |
+| **Factory Line** *(built-in)* | Ambient Temp, Coolant Pressure, Spindle RPM, Friction, Machine Temp | `Outer Fan Speed`, `Vibration Alert` | Restore `Coolant Pressure` / `Lubrication` |
+| **E-Commerce** *(built-in)* | Shopper Traffic, Promo Bug v3.1, DB Replicas, Payment Timeout | `Support Tickets`, `Cart Abandonment` | Scale `DB Replicas` / roll back `Promo Bug` |
+| [`fintech_payment_cluster_test.csv`](./fintech_payment_cluster_test.csv) | 200 rows · FinTech API cluster outage with drift & 1-step lag | `cpu_util_pct`, `retry_alert_rate` | Roll back `ops_event_active` or joint `db_pool + rate_limit` |
+| [`realistic_checkout_incident.csv`](./realistic_checkout_incident.csv) | 120 rows · E-Commerce checkout campaign surge + promo bug | `support_ticket_volume`, `cart_abandonment_pct` | Scale `db_read_replicas` (`94% -> 12.8%`) |
 
 </details>
 
 ---
 
-## 60-Second Interactive Demo
+## Benchmark & Validation
 
-Try these steps in order once the dashboard is open:
+<details open>
+<summary><b>3. Observed Quantitative Benchmark & Test Results (<code>benchmark.py</code> &amp; <code>pytest</code>)</b></summary>
 
-- [ ] **1. Inspect Baseline:** Observe the live Cloud Microservices twin running healthy (`< 5%` crash risk).
-- [ ] **2. Inject a Realistic Outage:** Click **`Simulate Bad Update`** (or **`Traffic Spike`**) in the top bar and watch crash risk surge.
-- [ ] **3. Catch the False Alarm:** Open the **`Why Normal AI Gets Fooled`** tab to see predictive ML flagging downstream side-effects (`Repeat Retries`, `Server CPU Usage`) while CausalTwin isolates the true upstream controls.
-- [ ] **4. Test "What-If" Sliders:** Drag **`Repeat Retries`** down — predicted risk barely moves. Now turn off **`App Update v2.4`** or increase **`Database Capacity`** — predicted risk drops sharply with confidence bounds.
-- [ ] **5. Cure the System:** Click **`Apply Recommended Fix`** and watch the **Live Timeline** recover back to green.
+Run the quantitative benchmark against ground-truth simulator DAG & 30 randomized oracle `do()` interventions:
+
+```powershell
+cd d:\SpectoV\backend
+python benchmark.py
+```
+
+| Metric | Observed Value | What It Measures |
+| :--- | :---: | :--- |
+| **`scm_fit_ms`** | **`43.77 ms`** | Vectorized primary + 25-bootstrap nonlinear SCM fit |
+| **`discovery_ms`** | **`1289.06 ms`** | Dynamic DAG discovery + 16-bootstrap edge stability |
+| **`edge_f1`** | **`0.645`** | Directed graph recovery (`precision: 0.588`, `recall: 0.714`, `shd: 10`) |
+| **`spurious_trap_rejected`** | **`True`** | Rejects direct `retry_storm_rate` / `cpu_utilization` → `failure` links |
+| **`cf_mae` / `cf_rmse`** | **`0.0788` / `0.1221`** | Counterfactual error vs. ground-truth oracle across 30 `do()` queries |
+| **Closed-Loop Post-Fix Error** | **`1.2 pts`** | Live demo check: predicted `3.1%` vs. actual measured `4.3%` (within 90% CI) |
+| **Chronological 75/25 Holdout** | **`R² 1.00 · RMSE 0.014`** | Out-of-sample SCM target fit (Brier `0.0002`, Placebo Refutation: `PASSED`) |
+| **Automated Test Suite** | **`11 / 11 Passed`** | `pytest` end-to-end suite completed in **`53.61s`** |
+
+```powershell
+python -m pytest -c d:\SpectoV\backend\pytest.ini d:\SpectoV\backend\tests\test_causal_engine.py -v
+```
+
+</details>
 
 ---
 
-## Quick Start
+## Quick Start & Deployment
 
-### Option A: Single-Command Launch *(Recommended)*
+<details>
+<summary><b>4A. Run Locally (Single-Command Production Mode — Recommended)</b></summary>
 
-Because the production React bundle is served directly by FastAPI, you only need **one terminal**:
+FastAPI serves both the REST API and the pre-built React bundle on **port 8000**:
 
 ```powershell
 cd d:\SpectoV\backend
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000** in your browser.
+Open **http://127.0.0.1:8000**.
 
-### Option B: Dev Mode (Hot-Reload Frontend + Backend)
+</details>
+
+<details>
+<summary><b>4B. Run Locally (2-Window Dev Mode with Hot-Reload)</b></summary>
 
 ```powershell
 cd d:\SpectoV
 .\start_causaltwin.ps1
 ```
 
-Open **http://localhost:5173** in your browser.
-
-<details>
-<summary><b>Click to explore: First-time dependency setup (if running on a fresh machine)</b></summary>
-
-```powershell
-# Backend dependencies
-cd d:\SpectoV\backend
-pip install -r requirements.txt
-
-# Frontend dependencies & build
-cd d:\SpectoV\frontend
-npm install
-npm run build
-```
+Open **http://localhost:5173** (Vite dev server forwards `/api` requests to FastAPI on port `8000`).
 
 </details>
 
----
-
-## Custom CSV Analysis
-
-Click **`Upload CSV`** in the UI to test CausalTwin on your own data—or upload the included realistic e-commerce checkout outage dataset:
-
-- Included sample: [`realistic_checkout_incident.csv`](./realistic_checkout_incident.csv) (**120 rows**, 5-minute intervals modeling a marketing traffic surge + buggy promo release, where `support_ticket_volume` and `cart_abandonment_pct` act as correlated traps while scaling `db_read_replicas` drops failure risk from `94%` to `12.8%`).
-
 <details>
-<summary><b>Click to explore: CSV format requirements & limitations</b></summary>
+<summary><b>4C. Run with Docker or Deploy to Render (1-Click Blueprint)</b></summary>
 
-- **Minimum size:** At least `25` time-ordered rows and `3+` non-constant numeric or event columns (capped at `14` columns for graph clarity).
-- **Recommended columns:** Include an optional `timestamp` / `step` column, continuous metrics, optional `0/1` or categorical event columns, controllable setting columns (with historical variation!), and one target/failure column.
-- **Causal assumptions:** Actionable knobs must vary in historical data to estimate interventional slopes; unmeasured external confounders are flagged via residual correlation warnings (`ConfounderWarning`) rather than guaranteed identifiable.
+The multi-stage [`Dockerfile`](./Dockerfile) builds `frontend/dist` with Node 22 and runs FastAPI on Python 3.12 (`--workers 1` to preserve in-memory `TwinState`):
+
+```bash
+# Local Docker run
+docker build -t causaltwin:local .
+docker run -p 8000:8000 causaltwin:local
+```
+
+**Deploy free on Render using [`render.yaml`](./render.yaml):**
+1. Push this repository to GitHub (`.gitignore` & `.dockerignore` are already configured).
+2. In **Render Dashboard** → **New + → Blueprint**, connect your GitHub repo.
+3. Click **Apply** — Render builds the Docker service and monitors `/api/health`.
+
+> [!TIP]
+> Free Render services sleep after 15 minutes of inactivity (~30–50s wake-up). Open your live URL 1 minute before interviews or demos.
 
 </details>
 
@@ -131,63 +202,83 @@ Click **`Upload CSV`** in the UI to test CausalTwin on your own data—or upload
 ## API Reference
 
 <details>
-<summary><b>Click to expand: FastAPI REST Endpoints</b></summary>
+<summary><b>5. Complete FastAPI REST Endpoints (14 Routes)</b></summary>
 
-| Method | Endpoint | Purpose |
+| Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | Service status, active scenario, and row count |
-| `GET` | `/api/telemetry` | Recent continuous telemetry ticks and discrete event log |
-| `GET` | `/api/causal-graph` | Discovered DAG nodes, weighted edges, drift status, and confounder warnings |
-| `GET` | `/api/baseline-comparison` | Random Forest + Pearson correlation vs. causal `do()` ATE table |
-| `GET` | `/api/recommendations` | Minimal-cost actionable fix, alternatives, and symptom counter-example |
-| `POST` | `/api/simulate` | Run custom `do()` counterfactual interventions with bootstrap CIs |
-| `POST` | `/api/scenario` | Trigger `bad_deploy`, `traffic_surge`, `cache_stampede`, `healthy_baseline`, or `apply_recommended_fix` |
-| `POST` | `/api/upload-csv` | Ingest custom CSV text (`{ filename, csv_text }`) and re-fit the twin |
-| `POST` | `/api/custom-config` | Reassign target column and actionable levers on an uploaded CSV |
-| `POST` | `/api/reset-cloud` | Restore the built-in Cloud Microservices AIOps digital twin |
+| `GET` | `/api/health` | Service health, active scenario, custom mode flag, and step count |
+| `GET` | `/api/telemetry` | Recent time-series ticks, active regime, variable specs, and event log |
+| `GET` | `/api/causal-graph` | Discovered DAG nodes, weighted edges, drift status, confounder & early-warning alerts |
+| `GET` | `/api/baseline-comparison` | Naive Random Forest vs. `do()` ATE table, walk-forward holdout, and placebo refutation |
+| `GET` | `/api/recommendations` | Smallest single & 2-knob Pareto options + symptom-trap counter-example |
+| `GET` | `/api/verification-scorecard` | Session history of predicted vs. actual post-fix accuracy & CI calibration |
+| `GET` | `/api/export-rca` | Downloadable Incident Root-Cause Analysis (`?format=markdown` or `?format=json`) |
+| `POST` | `/api/simulate` | Execute counterfactual `do()`-interventions with bootstrap confidence intervals |
+| `POST` | `/api/scenario` | Trigger `bad_deploy`, `traffic_surge`, `cache_stampede`, `healthy_baseline`, `apply_recommended_fix`, or `step_tick` |
+| `POST` | `/api/apply-intervention` | Apply any chosen single or joint option from the Pareto chart to the live twin |
+| `POST` | `/api/switch-preset` | Switch live preset between `cloud_aiops`, `smart_manufacturing`, and `ecommerce_ops` |
+| `POST` | `/api/upload-csv` | Ingest custom CSV text (`{ filename, csv_text }`) and fit a new CausalTwin |
+| `POST` | `/api/custom-config` | Reassign outcome column and controllable levers on an uploaded CSV |
+| `POST` | `/api/reset-cloud` | Restore the default Cloud Microservices AIOps digital twin |
 
 </details>
 
----
-
-## Verification & Tests
-
-Run the automated test suite verifying DAG recovery, oracle `do()` counterfactual accuracy, minimal-intervention remediation, and FastAPI + CSV endpoints:
-
-```powershell
-python -m pytest -c d:\SpectoV\backend\pytest.ini d:\SpectoV\backend\tests\test_causal_engine.py -v
-```
-
 <details>
-<summary><b>Click to explore: Repository Structure</b></summary>
+<summary><b>6. Repository Structure &amp; Presentation Deck</b></summary>
 
 ```text
 d:\SpectoV\
 ├── backend/
 │   ├── app/
-│   │   ├── main.py              # FastAPI REST API + static UI mount
-│   │   ├── schemas.py           # Typed Pydantic v2 contracts
+│   │   ├── main.py              # FastAPI REST API + static UI serving
+│   │   ├── schemas.py           # Typed Pydantic v2 data contracts
 │   │   ├── simulator.py         # Cloud AIOps SCM simulator + ground-truth oracle
+│   │   ├── presets.py           # Smart Manufacturing & E-Commerce live simulators
 │   │   ├── ingestion.py         # Heterogeneous time-series/event & CSV parser
-│   │   ├── causal_discovery.py  # Dynamic DAG learner, drift & confounder checks
-│   │   ├── scm_engine.py        # Nonlinear hinge-spline SCM + do() + bootstrap CIs
-│   │   ├── baseline_ml.py       # Random Forest + Pearson comparator
-│   │   └── optimizer.py         # Cost-minimizing intervention solver + explainer
+│   │   ├── causal_discovery.py  # Dynamic DAG, drift, confounder & early-warning engine
+│   │   ├── scm_engine.py        # Vectorized hinge-spline SCM + do() + bootstrap CIs
+│   │   ├── baseline_ml.py       # RF comparator, 75/25 walk-forward & placebo refutation
+│   │   ├── optimizer.py         # Single & 2-lever minimal-cost optimizer + explainer
+│   │   └── reporting.py         # Markdown & JSON RCA post-mortem generator
 │   ├── tests/
-│   │   └── test_causal_engine.py
+│   │   └── test_causal_engine.py # 11 automated verification & benchmark tests
+│   ├── benchmark.py             # Ground-truth Edge F1, SHD & counterfactual MAE runner
 │   ├── pytest.ini
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── components/          # CausalGraphView, WhatIfSimulator, RecommendationPanel, etc.
-│   │   ├── plainLabels.ts       # Human-readable labels & beginner descriptions
+│   │   ├── components/          # CausalGraphView, WhatIfSimulator, CostRiskChart, VerificationScorecard, etc.
+│   │   ├── plainLabels.ts       # Non-technical friendly labels & descriptions
 │   │   ├── api.ts
 │   │   ├── types.ts
 │   │   └── App.tsx
 │   └── package.json
-├── realistic_checkout_incident.csv
-├── start_causaltwin.ps1
+├── CausalTwin_SNH26_Presentation.pptx   # 16-slide SNH'26 hackathon deck
+├── fintech_payment_cluster_test.csv     # 200-row comprehensive FinTech test CSV
+├── realistic_checkout_incident.csv      # 120-row E-Commerce checkout test CSV
+├── Dockerfile                           # Multi-stage Node + Python container
+├── render.yaml                          # Render Blueprint config
+├── start_causaltwin.ps1                 # Local 2-window dev launcher
 └── README.md
 ```
 
 </details>
+
+<details>
+<summary><b>7. Honest Engineering Assumptions &amp; Limitations</b></summary>
+
+- **Historical Variation Required:** If an actionable setting remained 100% constant throughout history, its interventional slope cannot be learned from observational data alone.
+- **Unobserved Confounders:** External unmeasured drivers cannot be directly controlled; CausalTwin flags suspicious correlated residuals via `ConfounderWarning`.
+- **Acyclic DAG Assumption:** Ultra-fast bidirectional feedback within a single sampling tick is oriented along the dominant causal direction.
+- **Custom CSV Scope:** Expects `>= 25` time-ordered rows and `3–14` non-constant numeric or event columns.
+- **Single-Instance Session State:** `TwinState` is stored in memory for fast single-container demos (clicking **`Reset Healthy`** restores baseline anytime).
+
+</details>
+
+---
+
+<div align="center">
+
+Built by **Jenish Vasani** for **SNH'26 (SpectoV National Hackathon)** — Problem **`SNH-AI-01`**
+
+</div>
