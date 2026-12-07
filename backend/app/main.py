@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
+import json
 import networkx as nx
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -14,7 +15,15 @@ from .baseline_ml import BaselineMLComparator
 from .causal_discovery import CausalDiscoveryEngine
 from .ingestion import parse_custom_csv
 from .optimizer import InterventionOptimizer
+from .reporting import build_rca_markdown, build_rca_payload
+from .presets import (
+    ECOMMERCE_SPECS,
+    MANUFACTURING_SPECS,
+    EcommerceSimulator,
+    SmartManufacturingSimulator,
+)
 from .schemas import (
+    ApplyInterventionRequest,
     BaselineComparisonResponse,
     CausalEdge,
     CausalGraphResponse,
@@ -22,12 +31,16 @@ from .schemas import (
     ConfounderWarning,
     CsvUploadRequest,
     CustomConfigRequest,
+    EarlyWarningSignal,
     InterventionRequest,
+    PresetSwitchRequest,
     RecommendationResponse,
+    RemediationVerificationRecord,
     ScenarioActionRequest,
     SimulationResponse,
     TelemetryResponse,
     VariableSpec,
+    VerificationScorecardResponse,
 )
 from .scm_engine import SCMEngine
 from .simulator import CLOUD_VARIABLE_SPECS, CloudAIOpsSimulator
@@ -37,11 +50,12 @@ class TwinState:
     """Stateful orchestrator holding active stream/dataset and fitted causal models."""
 
     def __init__(self) -> None:
-        self.simulator = CloudAIOpsSimulator(seed=42)
+        self.simulator: CloudAIOpsSimulator | SmartManufacturingSimulator | EcommerceSimulator = CloudAIOpsSimulator(seed=42)
         self.discovery = CausalDiscoveryEngine(alpha_sig=0.015, n_bootstrap=16, seed=7)
         self.scm = SCMEngine(n_bootstrap=25, seed=101)
 
         self.is_custom = False
+        self.preset_id = "cloud_aiops"
         self.scenario_name = "Cloud Microservices AIOps"
         self.specs: List[VariableSpec] = list(CLOUD_VARIABLE_SPECS)
         self.target_node: str = "failure_probability"
@@ -54,10 +68,35 @@ class TwinState:
         self.drift_detected: bool = False
         self.drift_summary: str = ""
         self.confounder_warnings: List[ConfounderWarning] = []
+        self.early_warnings: List[EarlyWarningSignal] = []
         self.discovery_ms: float = 0.0
         self.baseline_comparison: Optional[BaselineComparisonResponse] = None
+        self.verification_history: List[RemediationVerificationRecord] = []
 
         self.rebuild()
+
+    def switch_preset(self, preset_id: str) -> str:
+        self.is_custom = False
+        self.preset_id = preset_id
+        self.target_node = "failure_probability"
+        self.verification_history.clear()
+
+        if preset_id == "smart_manufacturing":
+            self.simulator = SmartManufacturingSimulator(seed=77)
+            self.scenario_name = "Smart Manufacturing Line"
+            self.specs = list(MANUFACTURING_SPECS)
+        elif preset_id == "ecommerce_ops":
+            self.simulator = EcommerceSimulator(seed=99)
+            self.scenario_name = "E-Commerce Checkout Ops"
+            self.specs = list(ECOMMERCE_SPECS)
+        else:
+            self.preset_id = "cloud_aiops"
+            self.simulator = CloudAIOpsSimulator(seed=42)
+            self.scenario_name = "Cloud Microservices AIOps"
+            self.specs = list(CLOUD_VARIABLE_SPECS)
+
+        self.rebuild()
+        return f"Switched live digital twin to {self.scenario_name}."
 
     def active_df(self) -> pd.DataFrame:
         if self.is_custom and self.custom_df is not None:
@@ -78,7 +117,7 @@ class TwinState:
             if s.id in df.columns
         }
 
-    def rebuild(self) -> None:
+    def rebuild(self, fast: bool = False) -> None:
         df = self.active_df()
         (
             self.dag,
@@ -87,9 +126,22 @@ class TwinState:
             self.drift_summary,
             self.confounder_warnings,
             self.discovery_ms,
-        ) = self.discovery.discover(df, self.specs, target_node=self.target_node)
+        ) = self.discovery.discover(
+            df,
+            self.specs,
+            target_node=self.target_node,
+            n_bootstrap_override=6 if fast else None,
+        )
 
-        self.scm.fit(df, self.dag, self.specs)
+        self.scm.fit(
+            df,
+            self.dag,
+            self.specs,
+            n_bootstrap_override=10 if fast else None,
+        )
+        self.early_warnings = self.discovery.compute_early_warnings(
+            df, self.dag, self.specs, target_node=self.target_node
+        )
         self.baseline_comparison = BaselineMLComparator.compare(
             df, self.specs, self.scm, target_node=self.target_node
         )
@@ -132,6 +184,7 @@ class TwinState:
             drift_detected=self.drift_detected,
             drift_summary=self.drift_summary,
             confounder_warnings=self.confounder_warnings,
+            early_warnings=self.early_warnings,
         )
 
     def get_telemetry_response(self, limit: int = 120) -> TelemetryResponse:
@@ -140,6 +193,7 @@ class TwinState:
         records = sliced.to_dict(orient="records")
         latest = records[-1] if records else {}
         return TelemetryResponse(
+            preset_id="custom" if self.is_custom else self.preset_id,
             scenario_name=self.scenario_name,
             active_regime=str(latest.get("regime", "custom")),
             total_steps=len(df),
@@ -149,6 +203,26 @@ class TwinState:
             variables=self.specs,
             records=records,
             events=self.active_events()[-25:],
+        )
+
+    def get_verification_scorecard(self) -> VerificationScorecardResponse:
+        recs = self.verification_history
+        if not recs:
+            return VerificationScorecardResponse(
+                total_verifications=0,
+                mean_abs_error_pts=0.0,
+                ci_calibration_rate=0.0,
+                latest=None,
+                records=[],
+            )
+        mae = sum(r.abs_error_pts for r in recs) / len(recs)
+        cal = sum(1 for r in recs if r.within_ci) / len(recs)
+        return VerificationScorecardResponse(
+            total_verifications=len(recs),
+            mean_abs_error_pts=round(mae, 2),
+            ci_calibration_rate=round(cal, 2),
+            latest=recs[-1],
+            records=list(reversed(recs[-10:])),
         )
 
 
@@ -210,6 +284,42 @@ def get_recommendations(
     )
 
 
+@app.get("/api/verification-scorecard", response_model=VerificationScorecardResponse)
+def get_verification_scorecard() -> VerificationScorecardResponse:
+    return twin.get_verification_scorecard()
+
+
+@app.get("/api/export-rca")
+def export_rca_report(
+    format: Literal["markdown", "json"] = Query(default="markdown"),
+) -> Response:
+    telemetry = twin.get_telemetry_response(limit=120)
+    graph = twin.get_graph_response()
+    comparison = get_baseline_comparison()
+    recommendation = get_recommendations(safe_threshold=0.15)
+    verification = twin.get_verification_scorecard()
+
+    slug = telemetry.preset_id or "custom"
+    if format == "json":
+        payload = build_rca_payload(telemetry, graph, comparison, recommendation, verification)
+        return Response(
+            content=json.dumps(payload, indent=2),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="causaltwin-rca-{slug}.json"'
+            },
+        )
+
+    md = build_rca_markdown(telemetry, graph, comparison, recommendation, verification)
+    return Response(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="causaltwin-rca-{slug}.md"'
+        },
+    )
+
+
 @app.post("/api/simulate", response_model=SimulationResponse)
 def simulate_what_if(req: InterventionRequest) -> SimulationResponse:
     target = req.target_node if req.target_node in twin.scm.specs_by_id else twin.target_node
@@ -225,14 +335,13 @@ def simulate_what_if(req: InterventionRequest) -> SimulationResponse:
 @app.post("/api/scenario")
 def run_scenario(req: ScenarioActionRequest) -> Dict[str, object]:
     if twin.is_custom:
-        twin.is_custom = False
-        twin.scenario_name = "Cloud Microservices AIOps"
-        twin.specs = list(CLOUD_VARIABLE_SPECS)
-        twin.target_node = "failure_probability"
+        twin.switch_preset(twin.preset_id)
 
     if req.action == "apply_recommended_fix":
+        factual_before = twin.current_factual_state()
+        pre_fail = float(factual_before.get(twin.target_node, 0.0))
         rec = InterventionOptimizer.recommend(
-            factual_state=twin.current_factual_state(),
+            factual_state=factual_before,
             specs=twin.specs,
             scm=twin.scm,
             target_node=twin.target_node,
@@ -242,13 +351,113 @@ def run_scenario(req: ScenarioActionRequest) -> Dict[str, object]:
         if rec.best_intervention is None:
             msg = "Cluster already healthy; no remediation needed."
         else:
-            msg = twin.simulator.apply_remediation(
-                lever=rec.best_intervention.lever,
-                target_value=rec.best_intervention.recommended_value,
-                steps=30,
+            best = rec.best_intervention
+            action_map = (
+                {a.lever: a.recommended_value for a in best.actions}
+                if best.actions
+                else {best.lever: best.recommended_value}
+            )
+            msg = twin.simulator.apply_remediations(action_map, steps=30)
+            post_df = twin.simulator.get_dataframe()
+            actual_post = float(post_df.iloc[-10:][twin.target_node].mean())
+            abs_err_pts = abs(best.predicted_failure_prob - actual_post) * 100.0
+            actual_red_pts = (pre_fail - actual_post) * 100.0
+            within_ci = (best.ci_low - 0.03) <= actual_post <= (best.ci_high + 0.03)
+            if abs_err_pts <= 8.0:
+                verdict = "accurate"
+            elif actual_post < best.predicted_failure_prob:
+                verdict = "conservative"
+            else:
+                verdict = "underestimated"
+
+            twin.verification_history.append(
+                RemediationVerificationRecord(
+                    id=len(twin.verification_history) + 1,
+                    timestamp=str(post_df.iloc[-1]["timestamp"]),
+                    lever=best.lever,
+                    label=best.label,
+                    unit=best.unit,
+                    from_value=best.current_value,
+                    to_value=best.recommended_value,
+                    pre_failure_prob=round(pre_fail, 4),
+                    predicted_post_failure_prob=best.predicted_failure_prob,
+                    ci_low=best.ci_low,
+                    ci_high=best.ci_high,
+                    actual_post_failure_prob=round(actual_post, 4),
+                    abs_error_pts=round(abs_err_pts, 2),
+                    actual_reduction_pts=round(actual_red_pts, 2),
+                    within_ci=within_ci,
+                    verdict=verdict,
+                )
             )
     else:
         msg = twin.simulator.trigger_scenario(req.action, steps=req.steps)
+
+    twin.rebuild(fast=(req.action == "step_tick"))
+    return {
+        "message": msg,
+        "telemetry": twin.get_telemetry_response(limit=120),
+        "graph": twin.get_graph_response(),
+        "comparison": twin.baseline_comparison,
+        "recommendation": get_recommendations(safe_threshold=0.15),
+        "verification": twin.get_verification_scorecard(),
+    }
+
+
+@app.post("/api/apply-intervention")
+def apply_custom_intervention(req: ApplyInterventionRequest) -> Dict[str, object]:
+    if twin.is_custom:
+        raise HTTPException(status_code=400, detail="Live intervention execution requires simulator mode.")
+    if not req.actions:
+        raise HTTPException(status_code=400, detail="At least one lever action is required.")
+
+    factual_before = twin.current_factual_state()
+    pre_fail = float(factual_before.get(twin.target_node, 0.0))
+
+    # Predict via SCM if caller didn't supply exact precomputed CI bounds
+    sim = twin.scm.simulate_intervention(
+        factual_state=factual_before,
+        raw_interventions=req.actions,
+        mode="absolute",
+        target_node=twin.target_node,
+        n_bootstrap=20,
+    )
+    pred_fail = req.predicted_failure_prob if req.predicted_failure_prob is not None else sim.counterfactual_target
+    ci_lo = req.ci_low if req.ci_low is not None else sim.ci_low
+    ci_hi = req.ci_high if req.ci_high is not None else sim.ci_high
+
+    msg = twin.simulator.apply_remediations(req.actions, steps=30)
+    post_df = twin.simulator.get_dataframe()
+    actual_post = float(post_df.iloc[-10:][twin.target_node].mean())
+    abs_err_pts = abs(pred_fail - actual_post) * 100.0
+    actual_red_pts = (pre_fail - actual_post) * 100.0
+    within_ci = (ci_lo - 0.03) <= actual_post <= (ci_hi + 0.03)
+    verdict = "accurate" if abs_err_pts <= 8.0 else ("conservative" if actual_post < pred_fail else "underestimated")
+
+    first_lever = next(iter(req.actions.keys()))
+    first_val = req.actions[first_lever]
+    spec = twin.scm.specs_by_id.get(first_lever)
+
+    twin.verification_history.append(
+        RemediationVerificationRecord(
+            id=len(twin.verification_history) + 1,
+            timestamp=str(post_df.iloc[-1]["timestamp"]),
+            lever="+".join(req.actions.keys()),
+            label=req.label,
+            unit=spec.unit if spec and len(req.actions) == 1 else "joint",
+            from_value=round(float(factual_before.get(first_lever, 0.0)), 3),
+            to_value=round(float(first_val), 3),
+            pre_failure_prob=round(pre_fail, 4),
+            predicted_post_failure_prob=round(pred_fail, 4),
+            ci_low=round(ci_lo, 4),
+            ci_high=round(ci_hi, 4),
+            actual_post_failure_prob=round(actual_post, 4),
+            abs_error_pts=round(abs_err_pts, 2),
+            actual_reduction_pts=round(actual_red_pts, 2),
+            within_ci=within_ci,
+            verdict=verdict,
+        )
+    )
 
     twin.rebuild()
     return {
@@ -257,6 +466,7 @@ def run_scenario(req: ScenarioActionRequest) -> Dict[str, object]:
         "graph": twin.get_graph_response(),
         "comparison": twin.baseline_comparison,
         "recommendation": get_recommendations(safe_threshold=0.15),
+        "verification": twin.get_verification_scorecard(),
     }
 
 
@@ -283,6 +493,7 @@ def upload_custom_csv(req: CsvUploadRequest) -> Dict[str, object]:
         "graph": twin.get_graph_response(),
         "comparison": twin.baseline_comparison,
         "recommendation": get_recommendations(safe_threshold=0.15),
+        "verification": twin.get_verification_scorecard(),
     }
 
 
@@ -311,23 +522,33 @@ def configure_custom_dataset(req: CustomConfigRequest) -> Dict[str, object]:
         "graph": twin.get_graph_response(),
         "comparison": twin.baseline_comparison,
         "recommendation": get_recommendations(safe_threshold=req.safe_threshold),
+        "verification": twin.get_verification_scorecard(),
+    }
+
+
+@app.post("/api/switch-preset")
+def switch_preset_endpoint(req: PresetSwitchRequest) -> Dict[str, object]:
+    msg = twin.switch_preset(req.preset)
+    return {
+        "message": msg,
+        "telemetry": twin.get_telemetry_response(limit=120),
+        "graph": twin.get_graph_response(),
+        "comparison": twin.baseline_comparison,
+        "recommendation": get_recommendations(safe_threshold=0.15),
+        "verification": twin.get_verification_scorecard(),
     }
 
 
 @app.post("/api/reset-cloud")
 def reset_to_cloud() -> Dict[str, object]:
-    twin.is_custom = False
-    twin.scenario_name = "Cloud Microservices AIOps"
-    twin.specs = list(CLOUD_VARIABLE_SPECS)
-    twin.target_node = "failure_probability"
-    twin.simulator.bootstrap_initial_history()
-    twin.rebuild()
+    msg = twin.switch_preset("cloud_aiops")
     return {
-        "message": "Restored Cloud Microservices AIOps digital twin.",
+        "message": msg,
         "telemetry": twin.get_telemetry_response(limit=120),
         "graph": twin.get_graph_response(),
         "comparison": twin.baseline_comparison,
         "recommendation": get_recommendations(safe_threshold=0.15),
+        "verification": twin.get_verification_scorecard(),
     }
 
 

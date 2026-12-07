@@ -1,16 +1,18 @@
 import React from "react";
 import { CheckCircle2, AlertTriangle, ArrowRight } from "lucide-react";
-import type { RecommendationResponse } from "../types";
+import type { EarlyWarningSignal, RecommendationResponse } from "../types";
 import { formatMetric, friendlyName } from "../plainLabels";
 
 interface Props {
   recommendation: RecommendationResponse;
+  earlyWarnings?: EarlyWarningSignal[];
   onApplyFix: () => void;
   busy: boolean;
 }
 
 export const RecommendationPanel: React.FC<Props> = ({
   recommendation,
+  earlyWarnings = [],
   onApplyFix,
   busy,
 }) => {
@@ -18,6 +20,9 @@ export const RecommendationPanel: React.FC<Props> = ({
   const best = recommendation.best_intervention;
   const ce = recommendation.symptom_counterexample;
   const riskNow = recommendation.current_failure_prob * 100;
+  const leadMatch = best
+    ? earlyWarnings.find((w) => w.variable === best.lever || best.lever.includes(w.variable))
+    : undefined;
 
   return (
     <section className={`hero-card ${isHealthy ? "" : "alert"}`}>
@@ -36,6 +41,13 @@ export const RecommendationPanel: React.FC<Props> = ({
           <span className="pill pill-neutral mono">
             {Math.round(recommendation.confidence_score * 100)}% confident
           </span>
+          {!isHealthy && leadMatch && (
+            <span className="pill pill-blue mono">
+              {leadMatch.lead_steps > 0
+                ? `Early catch: ~${leadMatch.lead_steps} steps ahead`
+                : `${leadMatch.path_hops} hops upstream`}
+            </span>
+          )}
         </div>
 
         {isHealthy ? (
@@ -45,10 +57,19 @@ export const RecommendationPanel: React.FC<Props> = ({
         ) : best ? (
           <div style={{ fontSize: "0.87rem", color: "var(--text-secondary)", lineHeight: 1.55 }}>
             <div>
-              <strong style={{ color: "var(--text)" }}>Smallest recommended fix:</strong>{" "}
-              {best.lever === "deploy_bad_release"
-                ? `Turn off ${friendlyName(best.lever, best.label)} (roll back the buggy update)`
-                : `Change ${friendlyName(best.lever, best.label)} from ${formatMetric(best.current_value, best.unit)} to ${formatMetric(best.recommended_value, best.unit)}`}
+              <strong style={{ color: "var(--text)" }}>
+                {best.is_joint ? "Smallest combined fix:" : "Smallest recommended fix:"}
+              </strong>{" "}
+              {best.is_joint && best.actions.length >= 2
+                ? best.actions
+                    .map(
+                      (a) =>
+                        `${friendlyName(a.lever, a.label)} (${formatMetric(a.current_value, a.unit)} → ${formatMetric(a.recommended_value, a.unit)})`
+                    )
+                    .join(" AND ")
+                : best.lever === "deploy_bad_release"
+                  ? `Turn off ${friendlyName(best.lever, best.label)} (roll back the buggy update)`
+                  : `Change ${friendlyName(best.lever, best.label)} from ${formatMetric(best.current_value, best.unit)} to ${formatMetric(best.recommended_value, best.unit)}`}
               . That cuts crash risk from{" "}
               <strong style={{ color: "var(--danger)" }}>{riskNow.toFixed(0)}%</strong> down to{" "}
               <strong style={{ color: "var(--success)" }}>

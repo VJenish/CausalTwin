@@ -72,6 +72,17 @@ class ConfounderWarning(BaseModel):
     message: str
 
 
+class EarlyWarningSignal(BaseModel):
+    """Lead-time indicator showing how early an upstream causal node precedes failure."""
+
+    variable: str
+    label: str
+    lead_steps: int = Field(ge=0, le=5)
+    lead_corr: float
+    path_hops: int = Field(ge=1)
+    summary: str
+
+
 class CausalGraphResponse(BaseModel):
     """Full discovered DAG, node diagnostics, and drift summary."""
 
@@ -83,11 +94,13 @@ class CausalGraphResponse(BaseModel):
     drift_detected: bool
     drift_summary: str
     confounder_warnings: List[ConfounderWarning] = Field(default_factory=list)
+    early_warnings: List[EarlyWarningSignal] = Field(default_factory=list)
 
 
 class TelemetryResponse(BaseModel):
     """Time-series telemetry and discrete event log."""
 
+    preset_id: str = "cloud_aiops"
     scenario_name: str
     active_regime: str
     total_steps: int
@@ -166,8 +179,20 @@ class BaselineComparisonResponse(BaseModel):
     headline_insight: str
 
 
+class LeverAction(BaseModel):
+    """Single actionable parameter adjustment within a single or joint fix."""
+
+    lever: str
+    label: str
+    unit: str
+    current_value: float
+    recommended_value: float
+    change_delta: float
+    change_pct: float
+
+
 class RecommendationCandidate(BaseModel):
-    """A candidate minimal intervention evaluated by the optimizer."""
+    """A candidate minimal intervention (single or joint) evaluated by the optimizer."""
 
     lever: str
     label: str
@@ -184,6 +209,8 @@ class RecommendationCandidate(BaseModel):
     feasible: bool
     confidence: float
     causal_path: List[str] = Field(default_factory=list)
+    is_joint: bool = False
+    actions: List[LeverAction] = Field(default_factory=list)
 
 
 class RecommendationResponse(BaseModel):
@@ -194,11 +221,28 @@ class RecommendationResponse(BaseModel):
     status: Literal["healthy", "mitigatable", "partial_mitigation"]
     best_intervention: Optional[RecommendationCandidate] = None
     alternatives: List[RecommendationCandidate] = Field(default_factory=list)
+    pareto_options: List[RecommendationCandidate] = Field(default_factory=list)
     symptom_counterexample: Optional[RecommendationCandidate] = None
     causal_trace: List[str] = Field(default_factory=list)
     confidence_score: float
     confounder_risk: Literal["low", "medium", "high"]
     explanation: str
+
+
+class ApplyInterventionRequest(BaseModel):
+    """Apply a chosen single or joint intervention candidate to the live twin."""
+
+    actions: Dict[str, float]
+    label: str = "Custom Intervention"
+    predicted_failure_prob: Optional[float] = None
+    ci_low: Optional[float] = None
+    ci_high: Optional[float] = None
+
+
+class PresetSwitchRequest(BaseModel):
+    """Switch the active built-in live digital twin domain."""
+
+    preset: Literal["cloud_aiops", "smart_manufacturing", "ecommerce_ops"]
 
 
 class ScenarioActionRequest(BaseModel):
@@ -228,3 +272,34 @@ class CsvUploadRequest(BaseModel):
 
     filename: str = "dataset.csv"
     csv_text: str
+
+
+class RemediationVerificationRecord(BaseModel):
+    """Closed-loop comparison of predicted vs actual post-remediation failure risk."""
+
+    id: int
+    timestamp: str
+    lever: str
+    label: str
+    unit: str
+    from_value: float
+    to_value: float
+    pre_failure_prob: float
+    predicted_post_failure_prob: float
+    ci_low: float
+    ci_high: float
+    actual_post_failure_prob: float
+    abs_error_pts: float
+    actual_reduction_pts: float
+    within_ci: bool
+    verdict: Literal["accurate", "conservative", "underestimated"]
+
+
+class VerificationScorecardResponse(BaseModel):
+    """Aggregated closed-loop counterfactual accuracy across applied fixes."""
+
+    total_verifications: int
+    mean_abs_error_pts: float
+    ci_calibration_rate: float
+    latest: Optional[RemediationVerificationRecord] = None
+    records: List[RemediationVerificationRecord] = Field(default_factory=list)

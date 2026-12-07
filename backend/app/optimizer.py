@@ -1,13 +1,14 @@
-"""Constrained minimal-intervention optimizer and grounded explanation layer."""
+"""Constrained minimal-intervention optimizer (single & joint levers) and explainer."""
 
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Dict, List, Optional, Sequence
-import networkx as nx
 import numpy as np
 
 from .schemas import (
     ConfounderWarning,
+    LeverAction,
     RecommendationCandidate,
     RecommendationResponse,
     VariableSpec,
@@ -15,8 +16,54 @@ from .schemas import (
 from .scm_engine import SCMEngine
 
 
+def _build_lever_grid(spec: VariableSpec, base_v: float, steps: int = 26) -> List[float]:
+    """Generate candidate target values along operational bounds and preferred direction."""
+    is_binary = spec.min_bound == 0.0 and spec.max_bound == 1.0 and spec.role == "event"
+    if is_binary:
+        return [0.0] if base_v >= 0.5 else []
+
+    if spec.preferred_direction == "increase":
+        if base_v >= spec.max_bound - 1e-6:
+            return []
+        return list(np.linspace(base_v, spec.max_bound, steps)[1:])
+    if spec.preferred_direction == "decrease":
+        if base_v <= spec.min_bound + 1e-6:
+            return []
+        return list(np.linspace(base_v, spec.min_bound, steps)[1:])
+
+    half = max(4, steps // 2)
+    up = np.linspace(base_v, spec.max_bound, half)[1:]
+    dn = np.linspace(base_v, spec.min_bound, half)[1:]
+    return list(np.concatenate([up, dn]))
+
+
+def _make_action(spec: VariableSpec, base_v: float, target_v: float) -> tuple[LeverAction, float]:
+    """Construct LeverAction and compute its operational cost."""
+    is_binary = spec.min_bound == 0.0 and spec.max_bound == 1.0 and spec.role == "event"
+    delta = float(target_v) - base_v
+    if is_binary:
+        change_pct = -100.0
+        op_cost = 12.0 * spec.cost_per_pct_change
+    else:
+        change_pct = (delta / max(abs(base_v), 1e-6)) * 100.0
+        op_cost = abs(change_pct) * spec.cost_per_pct_change
+
+    return (
+        LeverAction(
+            lever=spec.id,
+            label=spec.label,
+            unit=spec.unit,
+            current_value=round(base_v, 3),
+            recommended_value=round(float(target_v), 3),
+            change_delta=round(delta, 3),
+            change_pct=round(change_pct, 1),
+        ),
+        round(op_cost, 2),
+    )
+
+
 class InterventionOptimizer:
-    """Finds the smallest, lowest-cost intervention that brings failure below SLA threshold."""
+    """Finds the smallest single or joint intervention keeping failure below SLA threshold."""
 
     @staticmethod
     def recommend(
@@ -37,6 +84,7 @@ class InterventionOptimizer:
                 status="healthy",
                 best_intervention=None,
                 alternatives=[],
+                pareto_options=[],
                 symptom_counterexample=None,
                 causal_trace=[],
                 confidence_score=0.95,
@@ -53,36 +101,18 @@ class InterventionOptimizer:
             if s.actionable and s.id != target_node and s.id in factual_state
         ]
 
-        candidates: List[RecommendationCandidate] = []
+        single_candidates: List[RecommendationCandidate] = []
         symptom_traps: List[RecommendationCandidate] = []
 
+        # 1. Single-lever optimization
         for spec in actionable_specs:
             base_v = float(factual_state[spec.id])
-            is_binary_event = spec.min_bound == 0.0 and spec.max_bound == 1.0 and spec.role == "event"
+            grid = _build_lever_grid(spec, base_v, steps=26)
+            if not grid:
+                continue
 
-            if is_binary_event:
-                # Only meaningful if currently active (~1.0) and can be rolled back to 0.0
-                if base_v < 0.5:
-                    continue
-                grid = [0.0]
-            else:
-                # Generate candidate target values respecting bounds & preferred direction
-                if spec.preferred_direction == "increase":
-                    if base_v >= spec.max_bound - 1e-6:
-                        continue
-                    grid = np.linspace(base_v, spec.max_bound, 26)[1:]
-                elif spec.preferred_direction == "decrease":
-                    if base_v <= spec.min_bound + 1e-6:
-                        continue
-                    grid = np.linspace(base_v, spec.min_bound, 26)[1:]
-                else:
-                    up = np.linspace(base_v, spec.max_bound, 14)[1:]
-                    dn = np.linspace(base_v, spec.min_bound, 14)[1:]
-                    grid = np.concatenate([up, dn])
-
-            # Search smallest change reaching safe_threshold; otherwise pick maximum safe improvement
             best_for_lever: Optional[RecommendationCandidate] = None
-            best_feasible_for_lever: Optional[RecommendationCandidate] = None
+            best_feasible: Optional[RecommendationCandidate] = None
 
             for val in grid:
                 sim = scm.simulate_intervention(
@@ -92,30 +122,20 @@ class InterventionOptimizer:
                     target_node=target_node,
                     n_bootstrap=16,
                 )
-                delta = float(val) - base_v
-                if is_binary_event:
-                    change_pct = -100.0
-                    op_cost = 12.0 * spec.cost_per_pct_change
-                else:
-                    change_pct = (delta / max(abs(base_v), 1e-6)) * 100.0
-                    op_cost = abs(change_pct) * spec.cost_per_pct_change
-
-                # Penalize wide uncertainty intervals
+                act, op_cost = _make_action(spec, base_v, float(val))
                 ci_width = max(0.0, sim.ci_high - sim.ci_low)
                 confidence = float(np.clip(1.0 - 1.35 * ci_width, 0.35, 0.98))
-
-                paths = sim.activated_paths
-                path_labels = [specs_by_id[n].label for n in paths[0]] if paths else []
+                path_labels = [specs_by_id[n].label for n in sim.activated_paths[0]] if sim.activated_paths else []
 
                 cand = RecommendationCandidate(
                     lever=spec.id,
                     label=spec.label,
                     unit=spec.unit,
-                    current_value=round(base_v, 3),
-                    recommended_value=round(float(val), 3),
-                    change_delta=round(delta, 3),
-                    change_pct=round(change_pct, 1),
-                    operational_cost=round(op_cost, 2),
+                    current_value=act.current_value,
+                    recommended_value=act.recommended_value,
+                    change_delta=act.change_delta,
+                    change_pct=act.change_pct,
+                    operational_cost=op_cost,
                     predicted_failure_prob=round(sim.counterfactual_target, 4),
                     failure_reduction_pts=round(sim.target_reduction_pct_points, 2),
                     ci_low=round(sim.ci_low, 4),
@@ -123,43 +143,113 @@ class InterventionOptimizer:
                     feasible=(sim.counterfactual_target <= safe_threshold),
                     confidence=round(confidence, 2),
                     causal_path=path_labels,
+                    is_joint=False,
+                    actions=[act],
                 )
 
                 if cand.feasible:
-                    if best_feasible_for_lever is None or cand.operational_cost < best_feasible_for_lever.operational_cost:
-                        best_feasible_for_lever = cand
-                    break  # grid moves outward from current value -> first feasible is smallest change!
+                    if best_feasible is None or cand.operational_cost < best_feasible.operational_cost:
+                        best_feasible = cand
+                    break
                 if best_for_lever is None or cand.predicted_failure_prob < best_for_lever.predicted_failure_prob:
                     best_for_lever = cand
 
-            chosen = best_feasible_for_lever or best_for_lever
+            chosen = best_feasible or best_for_lever
             if chosen is None:
                 continue
 
             if spec.role == "symptom_trap" or (chosen.failure_reduction_pts < 4.0 and not chosen.feasible):
                 symptom_traps.append(chosen)
             else:
-                candidates.append(chosen)
+                single_candidates.append(chosen)
 
-        # Rank feasible minimal-cost interventions first, then highest failure reduction
-        feasible_cands = [c for c in candidates if c.feasible]
+        # 2. Joint 2-lever optimization across top continuous causal levers
+        joint_candidates: List[RecommendationCandidate] = []
+        joint_eligible = [
+            specs_by_id[c.lever]
+            for c in sorted(single_candidates, key=lambda x: -x.failure_reduction_pts)
+            if specs_by_id[c.lever].role != "event"
+        ][:3]
+
+        for spec_a, spec_b in combinations(joint_eligible, 2):
+            base_a = float(factual_state[spec_a.id])
+            base_b = float(factual_state[spec_b.id])
+            grid_a = _build_lever_grid(spec_a, base_a, steps=6)[:5]
+            grid_b = _build_lever_grid(spec_b, base_b, steps=6)[:5]
+            if not grid_a or not grid_b:
+                continue
+
+            best_joint_feasible: Optional[RecommendationCandidate] = None
+            best_joint_any: Optional[RecommendationCandidate] = None
+
+            for va in grid_a:
+                for vb in grid_b:
+                    sim = scm.simulate_intervention(
+                        factual_state=factual_state,
+                        raw_interventions={spec_a.id: float(va), spec_b.id: float(vb)},
+                        mode="absolute",
+                        target_node=target_node,
+                        n_bootstrap=10,
+                    )
+                    act_a, cost_a = _make_action(spec_a, base_a, float(va))
+                    act_b, cost_b = _make_action(spec_b, base_b, float(vb))
+                    total_cost = round(cost_a + cost_b, 2)
+                    ci_width = max(0.0, sim.ci_high - sim.ci_low)
+                    confidence = float(np.clip(1.0 - 1.35 * ci_width, 0.35, 0.98))
+                    path_labels = (
+                        [specs_by_id[n].label for n in sim.activated_paths[0]]
+                        if sim.activated_paths
+                        else []
+                    )
+
+                    cand = RecommendationCandidate(
+                        lever=f"{spec_a.id}+{spec_b.id}",
+                        label=f"{spec_a.label} + {spec_b.label}",
+                        unit="joint",
+                        current_value=act_a.current_value,
+                        recommended_value=act_a.recommended_value,
+                        change_delta=round((abs(act_a.change_pct) + abs(act_b.change_pct)) / 2.0, 1),
+                        change_pct=round((abs(act_a.change_pct) + abs(act_b.change_pct)) / 2.0, 1),
+                        operational_cost=total_cost,
+                        predicted_failure_prob=round(sim.counterfactual_target, 4),
+                        failure_reduction_pts=round(sim.target_reduction_pct_points, 2),
+                        ci_low=round(sim.ci_low, 4),
+                        ci_high=round(sim.ci_high, 4),
+                        feasible=(sim.counterfactual_target <= safe_threshold),
+                        confidence=round(confidence, 2),
+                        causal_path=path_labels,
+                        is_joint=True,
+                        actions=[act_a, act_b],
+                    )
+
+                    if cand.feasible:
+                        if best_joint_feasible is None or cand.operational_cost < best_joint_feasible.operational_cost:
+                            best_joint_feasible = cand
+                    if best_joint_any is None or cand.predicted_failure_prob < best_joint_any.predicted_failure_prob:
+                        best_joint_any = cand
+
+            chosen_j = best_joint_feasible or best_joint_any
+            if chosen_j is not None:
+                joint_candidates.append(chosen_j)
+
+        all_candidates = single_candidates + joint_candidates
+        feasible_cands = [c for c in all_candidates if c.feasible]
         if feasible_cands:
-            feasible_cands.sort(key=lambda c: (c.operational_cost, -c.failure_reduction_pts))
+            feasible_cands.sort(key=lambda c: (c.operational_cost, int(c.is_joint), -c.failure_reduction_pts))
             best = feasible_cands[0]
-            others = [c for c in candidates if c.lever != best.lever]
+            others = [c for c in all_candidates if c.lever != best.lever]
             others.sort(key=lambda c: (-int(c.feasible), c.operational_cost, -c.failure_reduction_pts))
             status = "mitigatable"
-        elif candidates:
-            candidates.sort(key=lambda c: (-c.failure_reduction_pts, c.operational_cost))
-            best = candidates[0]
-            others = candidates[1:]
+        elif all_candidates:
+            all_candidates.sort(key=lambda c: (-c.failure_reduction_pts, c.operational_cost))
+            best = all_candidates[0]
+            others = all_candidates[1:]
             status = "partial_mitigation"
         else:
             best = None
             others = []
             status = "partial_mitigation"
 
-        # Pick most illustrative symptom counter-example (prefer explicit symptom_trap variables)
         symptom_ce = None
         if symptom_traps:
             symptom_traps.sort(
@@ -170,19 +260,37 @@ class InterventionOptimizer:
             )
             symptom_ce = symptom_traps[0]
 
+        # Build Pareto / Cost-vs-Risk options list (top single + joint + counterexample)
+        pareto_options: List[RecommendationCandidate] = []
+        if best is not None:
+            pareto_options.append(best)
+        for c in others:
+            if len(pareto_options) >= 6:
+                break
+            pareto_options.append(c)
+        if symptom_ce is not None:
+            pareto_options.append(symptom_ce)
+
         warnings = confounder_warnings or []
         conf_risk = "high" if any(w.severity == "high" for w in warnings) else (
             "medium" if warnings else "low"
         )
 
-        # Build human-readable causal trace & executive recommendation explanation
         trace = best.causal_path if best and best.causal_path else []
         if best is not None:
-            action_phrase = (
-                f"Roll back {best.label} (1 -> 0)"
-                if specs_by_id[best.lever].role == "event"
-                else f"Adjust {best.label} by {best.change_pct:+.1f}% ({best.current_value:.1f} -> {best.recommended_value:.1f} {best.unit})"
-            )
+            if best.is_joint and len(best.actions) >= 2:
+                parts = [
+                    f"{a.label} ({a.change_pct:+.1f}% -> {a.recommended_value:.1f} {a.unit})"
+                    for a in best.actions
+                ]
+                action_phrase = "Combined fix: " + " + ".join(parts)
+            elif best.lever in specs_by_id and specs_by_id[best.lever].role == "event":
+                action_phrase = f"Roll back {best.label} (1 -> 0)"
+            else:
+                action_phrase = (
+                    f"Adjust {best.label} by {best.change_pct:+.1f}% "
+                    f"({best.current_value:.1f} -> {best.recommended_value:.1f} {best.unit})"
+                )
             ce_clause = ""
             if symptom_ce is not None:
                 ce_clause = (
@@ -206,6 +314,7 @@ class InterventionOptimizer:
             status=status,
             best_intervention=best,
             alternatives=others[:4],
+            pareto_options=pareto_options,
             symptom_counterexample=symptom_ce,
             causal_trace=trace,
             confidence_score=round(conf_score, 2),

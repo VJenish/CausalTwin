@@ -113,10 +113,27 @@ def parse_custom_csv(
             k in lc for k in ("prob", "rate", "risk", "pct", "fail")
         )
         is_lever_name = any(
-            k in lc for k in ("replica", "pool", "ttl", "timeout", "limit", "cap", "pressure", "budget", "speed", "config")
+            k in lc for k in ("replica", "pool_cap", "ttl", "timeout", "limit", "cap", "coolant_pressure", "budget", "speed", "config")
         )
         is_non_lever = any(
-            k in lc for k in ("traffic", "visitor", "demand", "ambient", "latency", "ticket", "abandon", "retry", "cpu", "alert", "friction")
+            k in lc
+            for k in (
+                "traffic",
+                "visitor",
+                "demand",
+                "ambient",
+                "latency",
+                "ticket",
+                "abandon",
+                "retry",
+                "cpu",
+                "alert",
+                "friction",
+                "queue",
+                "saturation",
+                "hit_pct",
+                "hit_rate",
+            )
         )
 
         if is_target:
@@ -129,7 +146,12 @@ def parse_custom_csv(
             role = "lever"
             actionable = True
         elif is_non_lever:
-            role = "exogenous" if any(k in lc for k in ("traffic", "visitor", "demand", "ambient")) else "symptom_trap"
+            if any(k in lc for k in ("traffic", "visitor", "demand", "ambient")):
+                role = "exogenous"
+            elif any(k in lc for k in ("latency", "queue", "saturation", "hit_pct", "hit_rate", "friction")):
+                role = "mediator"
+            else:
+                role = "symptom_trap"
             actionable = False
         else:
             role = "mediator"

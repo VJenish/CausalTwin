@@ -338,7 +338,7 @@ class CloudAIOpsSimulator:
         if explore_knobs:
             db_pool = float(np.clip(self.controls.db_pool_capacity + self.rng.uniform(-35.0, 65.0), 52.0, 200.0))
             cache_ttl = float(np.clip(self.controls.cache_ttl_sec + self.rng.uniform(-175.0, 130.0), 30.0, 420.0))
-            rate_cap = float(np.clip(self.controls.rate_limit_cap + self.rng.uniform(-550.0, 300.0), 480.0, 1700.0))
+            rate_cap = float(np.clip(self.controls.rate_limit_cap + self.rng.uniform(-800.0, 150.0), 420.0, 1600.0))
         else:
             db_pool = float(np.clip(self.controls.db_pool_capacity + self.rng.normal(0.0, 1.5), 40.0, 220.0))
             cache_ttl = float(np.clip(self.controls.cache_ttl_sec + self.rng.normal(0.0, 2.5), 20.0, 480.0))
@@ -395,11 +395,13 @@ class CloudAIOpsSimulator:
 
         if action == "traffic_surge":
             self.controls.regime = "incident_traffic_surge"
-            self.controls.traffic_base_rps = 1280.0
+            self.controls.traffic_base_rps = 1680.0
+            self.controls.rate_limit_cap = 1680.0
+            self.controls.cache_ttl_sec = 135.0
             self._record_event(
                 self.step_idx,
                 "traffic_surge",
-                "Sudden external ingress traffic spike (+88% RPS)",
+                "Unthrottled flash traffic surge (+145% RPS) saturating DB & cache",
             )
             for _ in range(steps):
                 self.step(explore_knobs=False)
@@ -427,27 +429,35 @@ class CloudAIOpsSimulator:
         raise ValueError(f"Unsupported scenario action: {action}")
 
     def apply_remediation(self, lever: str, target_value: float, steps: int = 30) -> str:
-        """Apply an actual production intervention on the simulated cluster."""
-        if lever == "db_pool_capacity":
-            self.controls.db_pool_capacity = float(np.clip(target_value, 40.0, 220.0))
-        elif lever == "cache_ttl_sec":
-            self.controls.cache_ttl_sec = float(np.clip(target_value, 20.0, 480.0))
-        elif lever == "rate_limit_cap":
-            self.controls.rate_limit_cap = float(np.clip(target_value, 300.0, 1800.0))
-        elif lever == "deploy_bad_release":
-            self.controls.deploy_bad_release = float(np.clip(target_value, 0.0, 1.0))
+        """Apply a single production intervention on the simulated cluster."""
+        return self.apply_remediations({lever: target_value}, steps=steps)
+
+    def apply_remediations(self, actions: Dict[str, float], steps: int = 30) -> str:
+        """Apply one or more simultaneous production interventions on the simulated cluster."""
+        summary_parts: List[str] = []
+        for lever, target_value in actions.items():
+            if lever == "db_pool_capacity":
+                self.controls.db_pool_capacity = float(np.clip(target_value, 40.0, 220.0))
+            elif lever == "cache_ttl_sec":
+                self.controls.cache_ttl_sec = float(np.clip(target_value, 20.0, 480.0))
+            elif lever == "rate_limit_cap":
+                self.controls.rate_limit_cap = float(np.clip(target_value, 300.0, 1800.0))
+            elif lever == "deploy_bad_release":
+                self.controls.deploy_bad_release = float(np.clip(target_value, 0.0, 1.0))
+            summary_parts.append(f"{lever}={target_value:.2f}")
         # Note: applying interventions on symptom traps (cpu_utilization, retry_storm_rate)
         # intentionally does NOT cure the underlying DB/cache physics in reality.
 
         self.controls.regime = "remediated"
+        joined = ", ".join(summary_parts)
         self._record_event(
             self.step_idx,
             "remediation_applied",
-            f"Applied CausalTwin intervention: set {lever} -> {target_value:.2f}",
+            f"Applied CausalTwin intervention: {joined}",
         )
         for _ in range(steps):
             self.step(explore_knobs=False)
-        return f"Applied {lever}={target_value:.2f} and observed {steps} post-remediation ticks."
+        return f"Applied [{joined}] and observed {steps} post-remediation ticks."
 
     def get_dataframe(self, window: Optional[int] = None) -> pd.DataFrame:
         df = pd.DataFrame(self.records)

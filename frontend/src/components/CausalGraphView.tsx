@@ -5,6 +5,7 @@ import { formatMetric, friendlyMeaning, friendlyName } from "../plainLabels";
 interface Props {
   graph: CausalGraphResponse;
   highlightedPath?: string[];
+  isStreaming?: boolean;
 }
 
 const ROLE_STYLE: Record<
@@ -19,7 +20,11 @@ const ROLE_STYLE: Record<
   target: { stroke: "#dc2626", fill: "#fef2f2", badge: "#b91c1c", label: "Outcome" },
 };
 
-export const CausalGraphView: React.FC<Props> = ({ graph, highlightedPath = [] }) => {
+export const CausalGraphView: React.FC<Props> = ({
+  graph,
+  highlightedPath = [],
+  isStreaming = false,
+}) => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<CausalEdge | null>(null);
 
@@ -101,9 +106,21 @@ export const CausalGraphView: React.FC<Props> = ({ graph, highlightedPath = [] }
     <div className="card">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 14, flexWrap: "wrap" }}>
         <div>
-          <h2 className="card-title">Cause &amp; Effect Map</h2>
+          <h2 className="card-title" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            Cause &amp; Effect Map
+            {isStreaming && (
+              <span className="pill pill-green" style={{ fontSize: "0.7rem" }}>
+                <span className="live-dot" /> Updating Live
+              </span>
+            )}
+            {graph.drift_detected && (
+              <span className="pill pill-red" style={{ fontSize: "0.7rem" }}>
+                New Causal Drift
+              </span>
+            )}
+          </h2>
           <div className="card-desc">
-            Arrows show what actually drives what (left to right). Side-effects do not point to Crash Risk.
+            Arrows show what actually drives what (left to right). Red dashed arrows indicate newly activated or strengthened links.
           </div>
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -175,10 +192,11 @@ export const CausalGraphView: React.FC<Props> = ({ graph, highlightedPath = [] }
                 <path
                   d={pathD}
                   fill="none"
+                  className={isDrift ? "drift-edge" : undefined}
                   stroke={isHighlighted ? "#2563eb" : stroke}
-                  strokeOpacity={isSelected || isHighlighted ? 1 : 0.65}
-                  strokeWidth={isSelected || isHighlighted ? 3 : 1.3 + edge.normalized_strength * 1.6}
-                  strokeDasharray={edge.status === "new_drift" ? "5 4" : undefined}
+                  strokeOpacity={isSelected || isHighlighted || isDrift ? 1 : 0.65}
+                  strokeWidth={isSelected || isHighlighted ? 3 : isDrift ? 2.4 : 1.3 + edge.normalized_strength * 1.6}
+                  strokeDasharray={isDrift ? "5 4" : undefined}
                   markerEnd={marker}
                 />
               </g>
@@ -226,10 +244,58 @@ export const CausalGraphView: React.FC<Props> = ({ graph, highlightedPath = [] }
         </svg>
       </div>
 
-      {/* Simple 1-line Inspector */}
+      {/* Early-Warning Lead Signals */}
+      {graph.early_warnings && graph.early_warnings.length > 0 && (
+        <div
+          style={{
+            marginTop: 10,
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 6,
+            fontSize: "0.75rem",
+          }}
+        >
+          <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Early-Warning Lead:</span>
+          {graph.early_warnings.map((ew) => (
+            <span key={ew.variable} className="pill pill-blue">
+              {friendlyName(ew.variable, ew.label)} ·{" "}
+              {ew.lead_steps > 0
+                ? `~${ew.lead_steps} step${ew.lead_steps > 1 ? "s" : ""} early`
+                : `${ew.path_hops} hop${ew.path_hops > 1 ? "s" : ""} upstream`}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Drift Alert + Simple 1-line Inspector */}
+      {graph.drift_detected && (
+        <div
+          style={{
+            marginTop: 10,
+            padding: "8px 12px",
+            borderRadius: 8,
+            background: "var(--danger-soft)",
+            border: "1px solid #fecaca",
+            fontSize: "0.78rem",
+            color: "var(--danger)",
+          }}
+        >
+          <strong>Live Drift Detected:</strong>{" "}
+          {graph.edges
+            .filter((e) => e.status === "new_drift" || e.status === "strengthened")
+            .slice(0, 3)
+            .map(
+              (e) =>
+                `${friendlyName(e.source, e.source)} → ${friendlyName(e.target, e.target)} (${e.status === "new_drift" ? "new link" : "strengthened"})`
+            )
+            .join(" · ") || graph.drift_summary}
+        </div>
+      )}
+
       <div
         style={{
-          marginTop: 12,
+          marginTop: 10,
           padding: "10px 12px",
           borderRadius: 8,
           background: "var(--bg-subtle)",

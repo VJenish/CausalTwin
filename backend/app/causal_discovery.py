@@ -10,7 +10,7 @@ import pandas as pd
 from scipy import stats
 from sklearn.linear_model import Ridge
 
-from .schemas import CausalEdge, ConfounderWarning, EdgeStatus, VariableSpec
+from .schemas import CausalEdge, ConfounderWarning, EarlyWarningSignal, EdgeStatus, VariableSpec
 
 
 def _nonlinear_basis(X: np.ndarray) -> np.ndarray:
@@ -256,6 +256,7 @@ class CausalDiscoveryEngine:
         specs: Sequence[VariableSpec],
         target_node: str,
         recent_window: int = 240,
+        n_bootstrap_override: Optional[int] = None,
     ) -> Tuple[nx.DiGraph, List[CausalEdge], bool, str, List[ConfounderWarning], float]:
         """Discover causal DAG with bootstrap edge stability and drift comparison."""
         t0 = time.perf_counter()
@@ -265,9 +266,10 @@ class CausalDiscoveryEngine:
         main_dag, main_meta = self._fit_dag_single(work_df, specs_by_id, target_node)
 
         # Bootstrap stability estimation across resampled blocks
+        n_boot = n_bootstrap_override if n_bootstrap_override is not None else self.n_bootstrap
         edge_counts: Dict[Tuple[str, str], int] = {e: 0 for e in main_meta}
         n = len(work_df)
-        for _ in range(self.n_bootstrap):
+        for _ in range(n_boot):
             idx = self.rng.integers(0, n, size=n)
             boot_df = work_df.iloc[idx].reset_index(drop=True)
             _, boot_meta = self._fit_dag_single(boot_df, specs_by_id, target_node)
@@ -288,7 +290,7 @@ class CausalDiscoveryEngine:
         strengthened_desc: List[str] = []
 
         for (src, dst), meta in main_meta.items():
-            conf = max(0.35, min(0.99, edge_counts[(src, dst)] / max(1, self.n_bootstrap)))
+            conf = max(0.35, min(0.99, edge_counts[(src, dst)] / max(1, n_boot)))
             w = meta["weight"]
             norm_s = min(1.0, abs(w) / max(1e-6, max_abs_w))
 
@@ -395,3 +397,71 @@ class CausalDiscoveryEngine:
                         )
                     )
         return warnings[:4]
+
+    @staticmethod
+    def compute_early_warnings(
+        df: pd.DataFrame,
+        dag: nx.DiGraph,
+        specs: Sequence[VariableSpec],
+        target_node: str,
+    ) -> List[EarlyWarningSignal]:
+        """Compute lead-time early-warning metrics for causal ancestors of target_node."""
+        if target_node not in dag or target_node not in df.columns or len(df) < 20:
+            return []
+
+        specs_by_id = {s.id: s for s in specs}
+        y = df[target_node].astype(float).values
+        if np.std(y) < 1e-8:
+            return []
+
+        signals: List[EarlyWarningSignal] = []
+        for src in nx.ancestors(dag, target_node):
+            if src not in df.columns or df[src].std() < 1e-8:
+                continue
+            spec = specs_by_id.get(src)
+            if spec is None or spec.role == "symptom_trap":
+                continue
+
+            x = df[src].astype(float).values
+            r0 = abs(float(np.corrcoef(x, y)[0, 1]))
+            best_k = 0
+            best_r = r0
+            best_signed_r = float(np.corrcoef(x, y)[0, 1])
+
+            for k in (1, 2, 3):
+                if len(x) <= k + 8:
+                    continue
+                rk_signed = float(np.corrcoef(x[:-k], y[k:])[0, 1])
+                rk = abs(rk_signed)
+                if rk >= 0.22 and (rk > best_r - 0.04 or best_k == 0):
+                    if rk >= best_r or best_k == 0:
+                        best_r = rk
+                        best_signed_r = rk_signed
+                        best_k = k
+
+            hops = int(nx.shortest_path_length(dag, source=src, target=target_node))
+            lead_steps = best_k if best_k > 0 else (hops - 1 if hops >= 2 else 0)
+            if lead_steps == 0 and hops < 2 and best_r < 0.25:
+                continue
+
+            lead_phrase = (
+                f"leads {specs_by_id[target_node].label} by ~{lead_steps} step(s)"
+                if lead_steps > 0
+                else "direct real-time driver"
+            )
+            signals.append(
+                EarlyWarningSignal(
+                    variable=src,
+                    label=spec.label,
+                    lead_steps=lead_steps,
+                    lead_corr=round(best_signed_r, 3),
+                    path_hops=hops,
+                    summary=f"{spec.label} ({hops} hop{'s' if hops > 1 else ''} upstream · {lead_phrase})",
+                )
+            )
+
+        signals.sort(
+            key=lambda s: (s.lead_steps > 0, s.path_hops >= 2, abs(s.lead_corr)),
+            reverse=True,
+        )
+        return signals[:3]

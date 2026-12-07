@@ -48,6 +48,68 @@ const FRIENDLY_MAP: Record<string, FriendlyInfo> = {
     title: "Crash Risk",
     meaning: "Probability that user requests fail with errors.",
   },
+  // Smart Manufacturing
+  ambient_temp_c: {
+    title: "Factory Room Temp",
+    meaning: "Outside workshop temperature (cannot be tuned on the machine).",
+  },
+  maintenance_skipped: {
+    title: "Skipped Lubrication",
+    meaning: "Maintenance step missed during shift handover.",
+  },
+  coolant_pressure_bar: {
+    title: "Coolant Pressure",
+    meaning: "Cooling fluid pressure keeping internal bearings safe.",
+  },
+  spindle_rpm: {
+    title: "Machine Speed (RPM)",
+    meaning: "How fast the spindle spins while cutting.",
+  },
+  bearing_friction: {
+    title: "Internal Friction",
+    meaning: "Wear and drag inside the machine bearings.",
+  },
+  machine_temp_c: {
+    title: "Machine Temperature",
+    meaning: "Heat built up inside the machine (spikes before breakdown).",
+  },
+  housing_fan_power: {
+    title: "Outer Fan Speed",
+    meaning: "Side-effect only — blows air outside, does not fix bearing friction.",
+  },
+  vibration_alarm_score: {
+    title: "Vibration Alert",
+    meaning: "Side-effect only — warning sensor reacting to heat & speed.",
+  },
+  // E-Commerce Ops
+  visitor_traffic: {
+    title: "Shopper Traffic",
+    meaning: "Customers browsing and checking out right now.",
+  },
+  promo_discount_bug: {
+    title: "Promo Update (v3.1)",
+    meaning: "Buggy discount code update adding slow database checks.",
+  },
+  db_read_replicas: {
+    title: "Checkout DB Servers",
+    meaning: "Number of database copies handling checkout requests.",
+  },
+  payment_gateway_timeout_ms: {
+    title: "Payment Wait Limit",
+    meaning: "How long checkout waits before timing out a payment.",
+  },
+  checkout_latency_ms: {
+    title: "Checkout Wait Time",
+    meaning: "How long customers wait after clicking Pay.",
+  },
+  support_ticket_volume: {
+    title: "Support Tickets",
+    meaning: "Side-effect only — customers messaging support after slow checkout.",
+  },
+  cart_abandonment_pct: {
+    title: "Cart Abandonment",
+    meaning: "Side-effect only — shoppers leaving when checkout feels slow.",
+  },
 };
 
 export function friendlyName(id: string, fallback: string): string {
@@ -63,6 +125,10 @@ export function formatMetric(val: number, unit: string): string {
   if (unit === "flag") return val >= 0.5 ? "Active" : "Off";
   if (unit === "ms") return `${Math.round(val)} ms`;
   if (unit === "req/s") return `${Math.round(val)} /s`;
+  if (unit === "req/m") return `${Math.round(val)} /m`;
+  if (unit === "RPM") return `${Math.round(val)} RPM`;
+  if (unit === "°C") return `${val.toFixed(1)}°C`;
+  if (unit === "nodes") return `${val.toFixed(1)} nodes`;
   if (unit === "%") return `${val.toFixed(0)}%`;
   return `${val.toFixed(1)}${unit ? ` ${unit}` : ""}`;
 }

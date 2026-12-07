@@ -54,6 +54,15 @@ export interface ConfounderWarning {
   message: string;
 }
 
+export interface EarlyWarningSignal {
+  variable: string;
+  label: string;
+  lead_steps: number;
+  lead_corr: number;
+  path_hops: number;
+  summary: string;
+}
+
 export interface CausalGraphResponse {
   scenario_name: string;
   window_size: number;
@@ -63,9 +72,11 @@ export interface CausalGraphResponse {
   drift_detected: boolean;
   drift_summary: string;
   confounder_warnings: ConfounderWarning[];
+  early_warnings?: EarlyWarningSignal[];
 }
 
 export interface TelemetryResponse {
+  preset_id?: string;
   scenario_name: string;
   active_regime: string;
   total_steps: number;
@@ -129,6 +140,16 @@ export interface BaselineComparisonResponse {
   headline_insight: string;
 }
 
+export interface LeverAction {
+  lever: string;
+  label: string;
+  unit: string;
+  current_value: number;
+  recommended_value: number;
+  change_delta: number;
+  change_pct: number;
+}
+
 export interface RecommendationCandidate {
   lever: string;
   label: string;
@@ -145,6 +166,8 @@ export interface RecommendationCandidate {
   feasible: boolean;
   confidence: number;
   causal_path: string[];
+  is_joint: boolean;
+  actions: LeverAction[];
 }
 
 export interface RecommendationResponse {
@@ -153,11 +176,39 @@ export interface RecommendationResponse {
   status: "healthy" | "mitigatable" | "partial_mitigation";
   best_intervention: RecommendationCandidate | null;
   alternatives: RecommendationCandidate[];
+  pareto_options: RecommendationCandidate[];
   symptom_counterexample: RecommendationCandidate | null;
   causal_trace: string[];
   confidence_score: number;
   confounder_risk: "low" | "medium" | "high";
   explanation: string;
+}
+
+export interface RemediationVerificationRecord {
+  id: number;
+  timestamp: string;
+  lever: string;
+  label: string;
+  unit: string;
+  from_value: number;
+  to_value: number;
+  pre_failure_prob: number;
+  predicted_post_failure_prob: number;
+  ci_low: number;
+  ci_high: number;
+  actual_post_failure_prob: number;
+  abs_error_pts: number;
+  actual_reduction_pts: number;
+  within_ci: boolean;
+  verdict: "accurate" | "conservative" | "underestimated";
+}
+
+export interface VerificationScorecardResponse {
+  total_verifications: number;
+  mean_abs_error_pts: number;
+  ci_calibration_rate: number;
+  latest: RemediationVerificationRecord | null;
+  records: RemediationVerificationRecord[];
 }
 
 export interface ScenarioBundle {
@@ -166,4 +217,5 @@ export interface ScenarioBundle {
   graph: CausalGraphResponse;
   comparison: BaselineComparisonResponse;
   recommendation: RecommendationResponse;
+  verification?: VerificationScorecardResponse;
 }

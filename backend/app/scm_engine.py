@@ -122,6 +122,7 @@ class SCMEngine:
         df: pd.DataFrame,
         dag: nx.DiGraph,
         specs: Sequence[VariableSpec],
+        n_bootstrap_override: Optional[int] = None,
     ) -> None:
         """Fit primary SCM and bootstrap ensemble for uncertainty intervals."""
         self.df = df.reset_index(drop=True)
@@ -133,7 +134,8 @@ class SCMEngine:
         self.bootstrap_equations = []
 
         n = len(self.df)
-        for _ in range(self.n_bootstrap):
+        n_boot = n_bootstrap_override if n_bootstrap_override is not None else self.n_bootstrap
+        for _ in range(n_boot):
             idx = self.rng.integers(0, n, size=n)
             boot_df = self.df.iloc[idx].reset_index(drop=True)
             self.bootstrap_equations.append(

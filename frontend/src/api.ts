@@ -5,6 +5,7 @@ import type {
   ScenarioBundle,
   SimulationResponse,
   TelemetryResponse,
+  VerificationScorecardResponse,
 } from "./types";
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -25,6 +26,8 @@ export const api = {
   fetchComparison: () => request<BaselineComparisonResponse>("/api/baseline-comparison"),
   fetchRecommendations: (threshold = 0.15) =>
     request<RecommendationResponse>(`/api/recommendations?safe_threshold=${threshold}`),
+  fetchVerificationScorecard: () =>
+    request<VerificationScorecardResponse>("/api/verification-scorecard"),
   triggerScenario: (
     action:
       | "healthy_baseline"
@@ -73,4 +76,26 @@ export const api = {
     }),
   resetCloud: () =>
     request<ScenarioBundle>("/api/reset-cloud", { method: "POST" }),
+  switchPreset: (preset: "cloud_aiops" | "smart_manufacturing" | "ecommerce_ops") =>
+    request<ScenarioBundle>("/api/switch-preset", {
+      method: "POST",
+      body: JSON.stringify({ preset }),
+    }),
+  applyIntervention: (
+    actions: Record<string, number>,
+    label: string,
+    predictedFailureProb?: number,
+    ciLow?: number,
+    ciHigh?: number
+  ) =>
+    request<ScenarioBundle>("/api/apply-intervention", {
+      method: "POST",
+      body: JSON.stringify({
+        actions,
+        label,
+        predicted_failure_prob: predictedFailureProb,
+        ci_low: ciLow,
+        ci_high: ciHigh,
+      }),
+    }),
 };
