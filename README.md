@@ -10,9 +10,11 @@
 [![React](https://img.shields.io/badge/React-18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](./frontend/package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](./frontend/tsconfig.json)
 [![Pytest](https://img.shields.io/badge/Pytest-11%2F11%20Passing-059669?style=for-the-badge)](#benchmark--validation)
-[![Deploy](https://img.shields.io/badge/Render-Docker%20Ready-46E3B7?style=for-the-badge&logo=render&logoColor=0F172A)](./render.yaml)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Render-46E3B7?style=for-the-badge&logo=render&logoColor=0F172A)](https://causaltwin-7ixi.onrender.com)
 
-> **Live Demo:** *Add your Render URL here right after deploying (e.g. `https://causaltwin.onrender.com`)*
+### **[Open Live Web App → `https://causaltwin-7ixi.onrender.com`](https://causaltwin-7ixi.onrender.com)**
+
+*(Hosted on Render Free Tier — allow ~30–40 seconds on cold start if the instance slept after inactivity.)*
 
 [The Problem](#the-problem-correlation--intervention) •
 [Architecture](#architecture) •
@@ -84,7 +86,7 @@ Check off each step as you explore the live dashboard:
 - [ ] **6. Cost vs. Risk Options:** Compare **Single Fixes** vs. **Combined 2-Knob Fixes** on the Pareto trade-off chart and deploy any option with 1 click.
 - [ ] **7. Closed-Loop Verification:** After clicking **`Apply Recommended Fix`**, inspect **Predicted vs. Actual Outcome**, **Prediction Error**, and **Session MAE**.
 - [ ] **8. Technical Diagnostics & Placebo Audit:** Check the **Chronological 75/25 Holdout (`SCM R²`, `RMSE`, `Brier`)** and **`Placebo Causal Refutation: PASSED`**.
-- [ ] **9. Multi-Domain Switcher & CSV Upload:** Switch between **`Cloud App` · `Factory Line` · `E-Commerce`**, or upload [`fintech_payment_cluster_test.csv`](./fintech_payment_cluster_test.csv).
+- [ ] **9. Multi-Domain Switcher & CSV Upload:** Switch between **`Cloud App` · `Factory Line` · `E-Commerce`**, or upload [`test_cloud_app_outage.csv`](./test_cloud_app_outage.csv), [`test_factory_cnc_line.csv`](./test_factory_cnc_line.csv), or [`test_ecommerce_checkout.csv`](./test_ecommerce_checkout.csv).
 - [ ] **10. Export Post-Mortem:** Click **`Export RCA`** to download a full **Markdown (`.md`)** or **JSON (`.json`)** root-cause report.
 
 ---
@@ -110,6 +112,9 @@ Check off each step as you explore the live dashboard:
 | **Cloud App** *(built-in)* | Traffic, Deploy v2.4, DB Pool, Cache TTL, Latency | `Repeat Retries`, `Server CPU Usage` | Roll back `App Update v2.4` / expand `DB Capacity` |
 | **Factory Line** *(built-in)* | Ambient Temp, Coolant Pressure, Spindle RPM, Friction, Machine Temp | `Outer Fan Speed`, `Vibration Alert` | Restore `Coolant Pressure` / `Lubrication` |
 | **E-Commerce** *(built-in)* | Shopper Traffic, Promo Bug v3.1, DB Replicas, Payment Timeout | `Support Tickets`, `Cart Abandonment` | Scale `DB Replicas` / roll back `Promo Bug` |
+| [`test_cloud_app_outage.csv`](./test_cloud_app_outage.csv) | 200 rows · K8s API cache bug + DB queue saturation | `cpu_util_pct`, `retry_alert_rate` | Roll back `release_event_active` (`98.5% -> 19.0%`) |
+| [`test_factory_cnc_line.csv`](./test_factory_cnc_line.csv) | 200 rows · CNC line coolant drop + ambient heat | `housing_fan_alert_pct`, `vibration_alert_pct` | Joint `coolant_pressure_bar + spindle_speed_rpm` (`88.2% -> 28.2%`) |
+| [`test_ecommerce_checkout.csv`](./test_ecommerce_checkout.csv) | 200 rows · Flash-sale promo bug + DB replicas | `support_ticket_volume`, `cart_abandonment_pct` | Roll back `ops_event_active` (`98.5% -> 8.5%`) |
 | [`fintech_payment_cluster_test.csv`](./fintech_payment_cluster_test.csv) | 200 rows · FinTech API cluster outage with drift & 1-step lag | `cpu_util_pct`, `retry_alert_rate` | Roll back `ops_event_active` or joint `db_pool + rate_limit` |
 | [`realistic_checkout_incident.csv`](./realistic_checkout_incident.csv) | 120 rows · E-Commerce checkout campaign surge + promo bug | `support_ticket_volume`, `cart_abandonment_pct` | Scale `db_read_replicas` (`94% -> 12.8%`) |
 
@@ -124,8 +129,8 @@ Check off each step as you explore the live dashboard:
 
 Run the quantitative benchmark against ground-truth simulator DAG & 30 randomized oracle `do()` interventions:
 
-```powershell
-cd d:\SpectoV\backend
+```bash
+cd backend
 python benchmark.py
 ```
 
@@ -140,8 +145,8 @@ python benchmark.py
 | **Chronological 75/25 Holdout** | **`R² 1.00 · RMSE 0.014`** | Out-of-sample SCM target fit (Brier `0.0002`, Placebo Refutation: `PASSED`) |
 | **Automated Test Suite** | **`11 / 11 Passed`** | `pytest` end-to-end suite completed in **`53.61s`** |
 
-```powershell
-python -m pytest -c d:\SpectoV\backend\pytest.ini d:\SpectoV\backend\tests\test_causal_engine.py -v
+```bash
+python -m pytest -c backend/pytest.ini backend/tests/test_causal_engine.py -v
 ```
 
 </details>
@@ -153,10 +158,10 @@ python -m pytest -c d:\SpectoV\backend\pytest.ini d:\SpectoV\backend\tests\test_
 <details>
 <summary><b>4A. Run Locally (Single-Command Production Mode — Recommended)</b></summary>
 
-FastAPI serves both the REST API and the pre-built React bundle on **port 8000**:
+FastAPI serves both the REST API and the pre-built React bundle on **port 8000** (from the repository root):
 
-```powershell
-cd d:\SpectoV\backend
+```bash
+cd backend
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -165,10 +170,10 @@ Open **http://127.0.0.1:8000**.
 </details>
 
 <details>
-<summary><b>4B. Run Locally (2-Window Dev Mode with Hot-Reload)</b></summary>
+<summary><b>4B. Run Locally (2-Window Dev Mode with Hot-Reload on Windows)</b></summary>
 
 ```powershell
-cd d:\SpectoV
+# Run from the repository root
 .\start_causaltwin.ps1
 ```
 
@@ -227,7 +232,7 @@ docker run -p 8000:8000 causaltwin:local
 <summary><b>6. Repository Structure &amp; Presentation Deck</b></summary>
 
 ```text
-d:\SpectoV\
+CausalTwin/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py              # FastAPI REST API + static UI serving
@@ -254,8 +259,11 @@ d:\SpectoV\
 │   │   └── App.tsx
 │   └── package.json
 ├── CausalTwin_SNH26_Presentation.pptx   # 16-slide SNH'26 hackathon deck
-├── fintech_payment_cluster_test.csv     # 200-row comprehensive FinTech test CSV
-├── realistic_checkout_incident.csv      # 120-row E-Commerce checkout test CSV
+├── test_cloud_app_outage.csv            # 200-row Cloud App test CSV
+├── test_factory_cnc_line.csv            # 200-row Factory CNC Line test CSV
+├── test_ecommerce_checkout.csv          # 200-row E-Commerce Checkout test CSV
+├── fintech_payment_cluster_test.csv     # 200-row FinTech payment cluster test CSV
+├── realistic_checkout_incident.csv      # 120-row checkout incident CSV
 ├── Dockerfile                           # Multi-stage Node + Python container
 ├── render.yaml                          # Render Blueprint config
 ├── start_causaltwin.ps1                 # Local 2-window dev launcher

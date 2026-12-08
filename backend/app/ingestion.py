@@ -133,6 +133,7 @@ def parse_custom_csv(
                 "saturation",
                 "hit_pct",
                 "hit_rate",
+                "machine_temp",
             )
         )
 
@@ -148,7 +149,7 @@ def parse_custom_csv(
         elif is_non_lever:
             if any(k in lc for k in ("traffic", "visitor", "demand", "ambient")):
                 role = "exogenous"
-            elif any(k in lc for k in ("latency", "queue", "saturation", "hit_pct", "hit_rate", "friction")):
+            elif any(k in lc for k in ("latency", "queue", "saturation", "hit_pct", "hit_rate", "friction", "machine_temp")):
                 role = "mediator"
             else:
                 role = "symptom_trap"
